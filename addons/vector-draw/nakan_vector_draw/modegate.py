@@ -46,14 +46,29 @@ def _in_scene(scene, coll):
     return coll == scene.collection or coll in scene.collection.children_recursive
 
 
+def _is_auto_name(name):
+    return name == AUTO_NAME or (name.startswith(AUTO_NAME + ".") and name[len(AUTO_NAME) + 1:].isdigit())
+
+
+def _auto_in_scene(scene):
+    """The scene's own auto collection, if it already has one (never one from another scene)."""
+    for c in scene.collection.children_recursive:
+        if _is_auto_name(c.name):
+            return c
+    return None
+
+
 def target_collection(scene, create=True):
     c = scene.nkpf_collection
     if c is None:
-        if not create:
-            return None
-        c = bpy.data.collections.get(AUTO_NAME)
+        # Each scene gets its own auto collection: look only inside THIS scene, since bpy.data is
+        # shared by the whole .blend (looking there pulled another scene's drawings in).
+        c = _auto_in_scene(scene)
         if c is None:
-            c = bpy.data.collections.new(AUTO_NAME)
+            if not create:
+                return None
+            c = bpy.data.collections.new(AUTO_NAME)   # Blender names it "...001" if the name is taken
+            scene.collection.children.link(c)
     if not _in_scene(scene, c):
         scene.collection.children.link(c)
     return c
