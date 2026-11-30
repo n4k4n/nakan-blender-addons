@@ -352,7 +352,7 @@ def _wrap(layout, context, text, icon="NONE"):
     """Label that wraps to the sidebar width (long texts never get cut)."""
     import textwrap
     width = context.region.width if context.region else 300
-    chars = max(16, int((width - (48 if icon != "NONE" else 24)) / (7.0 * context.preferences.view.ui_scale)))
+    chars = max(16, int((width - (48 if icon != "NONE" else 24)) / (7.0 * context.preferences.system.ui_scale)))
     col = layout.column(align=True)
     col.scale_y = 0.85
     for i, line in enumerate(textwrap.wrap(text, chars) or [""]):
