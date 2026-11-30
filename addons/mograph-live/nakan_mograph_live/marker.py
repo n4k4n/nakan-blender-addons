@@ -16,6 +16,8 @@ import bpy
 GROUP = "MoGraph Mark"
 READER = "MoGraph Read Clones"
 TRACER = "MoGraph Tracer"
+INFO = "MoGraph Clone Info"
+NEAREST = "MoGraph Nearest Clone"
 
 # versões < 1.0: nomes em português (renomear mantém as ligações e os valores)
 _OLD = {
@@ -195,6 +197,130 @@ def get_reader():
     return t
 
 
+
+
+# ------------------------------------------------------------------ dados por clone como fields
+_INFO_OUTPUTS = (
+    # (saída, tipo do socket, tipo do Sample Index, atributo; None = posição)
+    ("Position", "NodeSocketVector", "FLOAT_VECTOR", None),
+    ("Rotation", "NodeSocketRotation", "QUATERNION", "rotation"),
+    ("Scale", "NodeSocketVector", "FLOAT_VECTOR", "scale"),
+    ("Rest Position", "NodeSocketVector", "FLOAT_VECTOR", "rest_position"),
+    ("Offset", "NodeSocketVector", "FLOAT_VECTOR", "offset"),
+    ("Velocity", "NodeSocketVector", "FLOAT_VECTOR", "velocity"),
+    ("Speed", "NodeSocketFloat", "FLOAT", "speed"),
+    ("Progress", "NodeSocketFloat", "FLOAT", "progress"),
+    ("Color", "NodeSocketColor", "FLOAT_COLOR", "color"),
+    ("ID", "NodeSocketInt", "INT", "clone_id"),
+    ("Piece Index", "NodeSocketInt", "INT", "piece_index"),
+)
+_INFO_DESC = {
+    "Position": "Where the clone is now",
+    "Rotation": "The clone's rotation now",
+    "Scale": "The clone's scale now",
+    "Rest Position": "Where the clone was before the effectors",
+    "Offset": "Position minus Rest Position: how far the effectors moved it",
+    "Velocity": "Units per second, from the previous frame",
+    "Speed": "Length of Velocity",
+    "Progress": "How far the clone went towards its Inheritance target (0–1; the last Inheritance of the stack)",
+    "Color": "The clone's color (effectors with Color on)",
+    "ID": "The clone's ID (Mark node ID, or its index)",
+    "Piece Index": "Which piece/object of the source it is",
+}
+_INFO_VERSION = 1
+
+
+def _build_info(name, nearest):
+    t = bpy.data.node_groups.get(name)
+    if t is not None and t.bl_idname == "GeometryNodeTree" and t.get("nmg_v", 0) >= _INFO_VERSION:
+        return t
+    if t is None or t.bl_idname != "GeometryNodeTree":
+        t = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    else:
+        t.nodes.clear()
+        t.interface.clear()
+    if nearest:
+        t.description = ("Data of the clone of a MoGraph object nearest to each point (Position input). Use it to "
+                         "drive any geometry with the clones: color, scale, weight of an effector…")
+    else:
+        t.description = ("Data of each clone of a MoGraph object as fields (Index input = which clone). Use it "
+                         "after Instance on Points, or on any geometry with one element per clone")
+    io = t.interface
+    s = io.new_socket("MoGraph Object", in_out="INPUT", socket_type="NodeSocketObject")
+    s.description = "The _MoGraph object to read"
+    if nearest:
+        s = io.new_socket("Position", in_out="INPUT", socket_type="NodeSocketVector")
+        s.default_input = "POSITION"; s.hide_value = True
+        s.description = "Where to look for the nearest clone (default: the position of each element)"
+    else:
+        s = io.new_socket("Index", in_out="INPUT", socket_type="NodeSocketInt")
+        s.default_input = "INDEX"; s.hide_value = True
+        s.description = "Which clone (default: the index of each element)"
+    s = io.new_socket("Attribute", in_out="INPUT", socket_type="NodeSocketString")
+    s.description = "Any other attribute of the clones, e.g. w_plain (weight of the effector 'Plain')"
+    for nm, st, _dt, _a in _INFO_OUTPUTS:
+        o = io.new_socket(nm, in_out="OUTPUT", socket_type=st)
+        o.description = _INFO_DESC.get(nm, "")
+    o = io.new_socket("Attribute Value", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    o.description = "Value of the attribute named in the Attribute input"
+    if nearest:
+        o = io.new_socket("Distance", in_out="OUTPUT", socket_type="NodeSocketFloat")
+        o.description = "Distance to the nearest clone"
+        o = io.new_socket("Clone Index", in_out="OUTPUT", socket_type="NodeSocketInt")
+        o.description = "Index of the nearest clone"
+    o = io.new_socket("Count", in_out="OUTPUT", socket_type="NodeSocketInt")
+    o.description = "Number of clones"
+    N, L = t.nodes, t.links
+    gi = N.new("NodeGroupInput"); gi.location = (-900, 0)
+    go = N.new("NodeGroupOutput"); go.location = (600, 0)
+    rd = N.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (-650, 200)
+    L.new(gi.outputs["MoGraph Object"], rd.inputs[0])
+    pts = rd.outputs["Points"]
+    if nearest:
+        sn = N.new("GeometryNodeSampleNearest"); sn.domain = "POINT"; sn.location = (-400, -400)
+        L.new(pts, sn.inputs["Geometry"]); L.new(gi.outputs["Position"], sn.inputs["Sample Position"])
+        idx = sn.outputs["Index"]
+    else:
+        idx = gi.outputs["Index"]
+    y = 400
+    sampled = {}
+    for nm, _st, dt, attr in list(_INFO_OUTPUTS) + [("Attribute Value", None, "FLOAT", "__attr__")]:
+        if attr is None:
+            val = N.new("GeometryNodeInputPosition").outputs[0]
+        else:
+            na = N.new("GeometryNodeInputNamedAttribute"); na.data_type = dt; na.location = (-400, y)
+            if attr == "__attr__":
+                L.new(gi.outputs["Attribute"], na.inputs["Name"])
+            else:
+                na.inputs["Name"].default_value = attr
+            val = na.outputs["Attribute"]
+        si = N.new("GeometryNodeSampleIndex"); si.data_type = dt; si.domain = "POINT"; si.location = (0, y)
+        L.new(pts, si.inputs["Geometry"]); L.new(val, si.inputs["Value"]); L.new(idx, si.inputs["Index"])
+        L.new(si.outputs[0], go.inputs[nm])
+        sampled[nm] = si.outputs[0]
+        y -= 160
+    if nearest:
+        dm = N.new("ShaderNodeVectorMath"); dm.operation = "DISTANCE"; dm.location = (300, -1600)
+        L.new(sampled["Position"], dm.inputs[0]); L.new(gi.outputs["Position"], dm.inputs[1])
+        L.new(dm.outputs["Value"], go.inputs["Distance"])
+        L.new(idx, go.inputs["Clone Index"])
+    ds = N.new("GeometryNodeAttributeDomainSize"); ds.location = (0, -1800)
+    for attr in ("component", "component_type"):          # o nome mudou entre versões
+        if hasattr(ds, attr):
+            setattr(ds, attr, "POINTCLOUD")
+            break
+    L.new(pts, ds.inputs[0])
+    L.new(ds.outputs["Point Count"], go.inputs["Count"])
+    t["nmg_v"] = _INFO_VERSION
+    return t
+
+
+def get_info():
+    return _build_info(INFO, False)
+
+
+def get_nearest():
+    return _build_info(NEAREST, True)
 
 
 def _menu(node, name, value):
@@ -456,11 +582,15 @@ _NODE_KINDS = (
     ("MARK", "Mark", "Marks which instances become clones (Selection, Main, Channel, ID, Weight)", "CHECKMARK"),
     ("READ", "Read Clones", "Brings the result of a MoGraph object into this tree (instances or points)", "IMPORT"),
     ("TRACER", "Tracer", "A curve through the clones of a MoGraph object, in ID order", "CURVE_BEZCURVE"),
+    ("INFO", "Clone Info", "Position, rotation, scale, velocity, Inheritance progress, color, effector weights… of "
+                           "each clone, as fields (by index)", "INFO"),
+    ("NEAREST", "Nearest Clone", "The same data from the clone nearest to each point of any geometry", "SNAP_ON"),
 )
 
 
 def _group_for(kind):
-    return {"MARK": get_group, "READ": get_reader, "TRACER": get_tracer}[kind]()
+    return {"MARK": get_group, "READ": get_reader, "TRACER": get_tracer, "INFO": get_info,
+            "NEAREST": get_nearest}[kind]()
 
 
 class NMG_OT_add_group_node(bpy.types.Operator):

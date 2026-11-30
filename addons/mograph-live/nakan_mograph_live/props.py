@@ -110,6 +110,11 @@ FALLOFF_SHAPES = [
      "SORTTIME", 14),
     ("ATTRIBUTE", "GN Attribute", "Weight per clone from a Geometry Nodes attribute (any name)",
      "NODETREE", 12),
+    ("RADIAL", "Radial", "Clock wipe around the Empty's Z axis: weight 1 from its X axis up to Angle (animate Angle "
+                         "0→360°)", "FORCE_VORTEX", 15),
+    ("VERTEX_MAP", "Vertex Map", "Weight from a vertex group of a mesh (nearest vertex)", "GROUP_VERTEX", 16),
+    ("CURVE", "Curve", "Near a curve (falls to 0 at Distance), or the position along it (0 at the start, 1 at the end)",
+     "CURVE_DATA", 17),
 ]
 
 
@@ -179,6 +184,15 @@ class NMG_Falloff(PropertyGroup):
                                     update=_changed, description="Frames each clone takes to go from 0 to 1")
     cascade_reverse: BoolProperty(name="Last to First", default=False, update=_changed,
                                   description="Reverses the cascade order (the highest ID starts)")
+    angle: FloatProperty(name="Angle", default=3.14159265, min=0.0, max=6.28318531, subtype="ANGLE", update=_changed,
+                         description="Radial: how far the wipe goes around, from the Empty's X axis (animate 0→360°)")
+    vertex_group: StringProperty(name="Vertex Group", default="", update=_changed,
+                                 description="Vertex group of the mesh whose weight the clones take (nearest vertex)")
+    curve_mode: EnumProperty(name="Mode", update=_changed, items=[
+        ("DISTANCE", "Distance", "Near the curve = 1, falls to 0 at Distance"),
+        ("ALONG", "Along", "The position of the nearest point along the curve: 0 at the start, 1 at the end "
+                           "(use Remap > Steps or a formula to grow it)"),
+    ])
     attr_name: StringProperty(name="Attribute", default="nmg_weight", update=_changed,
                               description="Name of the Geometry Nodes attribute (float 0–1; a color uses its brightness, a vector its "
                                           "length). nmg_weight = the Weight input of the Mark node")
@@ -209,6 +223,12 @@ EFFECTOR_KINDS = [
                                " (the clones form the shape)", "LINKED", 11),
     ("GN", "Geometry Nodes", "Your own node group acts on the clones (one point per clone), inside the stack",
      "GEOMETRY_NODES", 12),
+    ("SPLINE", "Spline", "Moves the clones onto a curve, in order or to the nearest point. Animate Offset to slide them "
+                         "along it", "CURVE_BEZCURVE", 13),
+    ("SOUND", "Sound", "An audio file drives Position/Rotation/Scale: the volume, or one frequency band per clone",
+     "SOUND", 14),
+    ("VOLUME", "Volume", "Acts only on the clones inside a mesh (moves, rotates and scales them)", "MESH_ICOSPHERE", 15),
+    ("GROUP", "Group", "One Strength and falloff for the effectors right below it (Effectors setting)", "GROUP", 16),
 ]
 
 
@@ -285,6 +305,44 @@ class NMG_Effector(PropertyGroup):
         ("OBJECT", "Object", "Stays on a chosen curve or surface")])
     constraint_object: PointerProperty(type=bpy.types.Object, name="Object", update=_changed)
     show_advanced: BoolProperty(name="Advanced", default=False)
+    # Spline
+    spline_mode: EnumProperty(name="Mode", update=_changed, items=[
+        ("STEP", "In Order", "The clones are spread along the curve in ID order, from Start to End"),
+        ("NEAREST", "Nearest", "Each clone goes to the nearest point of the curve"),
+    ])
+    spline_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
+                                description="Where the first clone sits on the curve (0–1)")
+    spline_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
+                              description="Where the last clone sits on the curve (0–1)")
+    spline_offset: FloatProperty(name="Offset", default=0.0, soft_min=-1.0, soft_max=1.0, update=_changed,
+                                 description="Slides every clone along the curve (1 = the whole length). Animate it to "
+                                             "make them travel; on a closed curve they loop")
+    spline_align: BoolProperty(name="Follow Curve", default=True, update=_changed,
+                               description="Turns the chosen axis of each clone along the curve")
+    # Sound
+    sound: PointerProperty(type=bpy.types.Sound, name="Sound", update=_changed)
+    sound_mode: EnumProperty(name="Mode", update=_changed, items=[
+        ("AMPLITUDE", "Volume", "Every clone moves with the volume of the sound"),
+        ("SPECTRUM", "Spectrum", "Each clone listens to one frequency band, low to high in ID order (an equalizer)"),
+    ])
+    sound_start: IntProperty(name="Start Frame", default=1, update=_changed,
+                             description="Frame where the sound starts (like a strip in the Sequencer)")
+    sound_gain: FloatProperty(name="Gain", default=1.0, min=0.0, soft_max=4.0, update=_changed,
+                              description="Multiplies the level before it is clipped to 0–1")
+    sound_floor: FloatProperty(name="Floor (dB)", default=-50.0, soft_min=-90.0, max=-1.0, update=_changed,
+                               description="Sounds quieter than this give 0")
+    freq_low: FloatProperty(name="Low", default=40.0, min=1.0, soft_max=2000.0, update=_changed,
+                            description="Lowest frequency (Hz) of the spectrum")
+    freq_high: FloatProperty(name="High", default=8000.0, min=10.0, soft_max=20000.0, update=_changed,
+                             description="Highest frequency (Hz) of the spectrum")
+    sound_smooth: FloatProperty(name="Smooth", default=0.3, min=0.0, max=0.95, subtype="FACTOR", update=_changed,
+                                description="Averages with the previous frames so the clones don't flicker")
+    # Volume
+    volume_edge: FloatProperty(name="Edge", default=0.1, min=0.0001, soft_max=2.0, subtype="DISTANCE", update=_changed,
+                               description="Soft edge outside the mesh: the weight falls to 0 at this distance")
+    # Group
+    group_size: IntProperty(name="Effectors", default=2, min=1, soft_max=10, update=_changed,
+                            description="How many effectors right below this one it controls")
     falloffs: CollectionProperty(type=NMG_Falloff)
     falloff_index: IntProperty()
 

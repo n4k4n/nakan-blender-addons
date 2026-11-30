@@ -160,7 +160,16 @@ class Pipeline:
         weights = []
         stats = PushStats()
         col = None
+        gmult = None; gleft = 0                    # effector Group: multiplica os de baixo
         for idx, e in enumerate(stack):
+            if e.kind == "GROUP":
+                gw = combine(c.rest_pos, list(e.falloffs), ctx) * e.strength
+                gmult, gleft = np.clip(gw, 0.0, None), max(int(e.group_size), 0)
+                weights.append(gw)
+                continue
+            gm = None
+            if gleft > 0:
+                gm = gmult; gleft -= 1
             if e.kind == "PUSH_APART":
                 if e.push is None:
                     weights.append(np.zeros(len(c))); continue
@@ -179,6 +188,8 @@ class Pipeline:
                         self.needs_preroll = True
                     wf, fst = combine_state(c.rest_pos, e.falloffs, ctx, pf)
                     new_state[("f", idx)] = fst; si += 1
+                if gm is not None:
+                    wf = (combine(c.rest_pos, list(e.falloffs), ctx) if wf is None else wf) * gm
                 if e.kind == "GN":
                     w = (combine(c.rest_pos, list(e.falloffs), ctx) if wf is None else wf) * e.strength
                     cb = CALLBACKS.get(e.tex_key)

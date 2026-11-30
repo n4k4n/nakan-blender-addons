@@ -12,6 +12,9 @@ FORMULA idem, com o valor de uma fórmula por clone (id, count, t, x, y, z…)
 TIME    idem, multiplicado pelo tempo em segundos (rotação por segundo etc.)
 INHERIT herda posição/rotação/escala de outra fonte por índice (outro objeto MoGraph
         ou vértices de uma malha → os clones formam a forma), misturado pelo peso
+SPLINE  leva os clones para uma curva (pela ordem ou para o ponto mais perto); Offset desliza
+SOUND   o volume de um áudio (ou uma faixa de frequência por clone) multiplica Position/Rotation/Scale
+GROUP   (no Pipeline) Strength e falloff que multiplicam os N effectors logo abaixo
 PUSH_APART  separa os clones pela forma real (resolvido no Pipeline, não aqui)
 Escala: multiplicador (1 = nada). Rotação: Euler XYZ em radianos.
 """
@@ -24,6 +27,8 @@ from .falloff import FalloffSpec, combine, sample_texture, sample_texture_rgb, T
 from . import formula as _formula
 
 INHERIT_DATA = {}    # chave → (pos (M,3), rot (M,4) ou None, scale (M,3) ou None), lado do Blender preenche
+SPLINE_DATA = {}     # chave → curves.Polyline (espaço da saída)
+SOUND_DATA = {}      # chave → valores 0–1 do frame (1 = volume; >1 = faixas de frequência)
 CALLBACKS = {}       # GN: chave → função(pos, rot, scl, col, w, rest, attrs, ids) → (pos, rot, scl, col|None) ou None
 
 
@@ -53,6 +58,12 @@ class EffectorSpec:
     formula: str = ""               # FORMULA
     tex_key: object = None          # SHADER: chave em TEXTURES
     matrix_inv: tuple = tuple(np.eye(4).ravel())   # SHADER: mundo(saída) → plano do Empty
+    spline_mode: str = "STEP"       # SPLINE: STEP (pela ordem) | NEAREST (ponto mais perto)
+    spline_start: float = 0.0
+    spline_end: float = 1.0
+    spline_offset: float = 0.0
+    spline_align: bool = True       # SPLINE: o eixo escolhido segue a tangente
+    group_size: int = 2             # GROUP: quantos effectors abaixo ele controla
     falloffs: tuple = ()
 
 
@@ -158,6 +169,37 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
                 rot = _slerp(rot, tr[k], ww)
             if e.affect_scale and ts is not None:
                 scl = scl + (ts[k] - scl) * ww[:, None]
+    elif e.kind == "SPLINE":
+        pl = SPLINE_DATA.get(e.tex_key)
+        if pl is not None and len(pl) > 1:
+            if e.spline_mode == "NEAREST":
+                u, _d = pl.nearest(rest_pos)
+                t = u + e.spline_offset
+            else:
+                if pl.closed:
+                    u = np.arange(n) / max(n, 1)
+                else:
+                    u = np.linspace(0.0, 1.0, n) if n > 1 else np.zeros(n)
+                t = e.spline_start + u * (e.spline_end - e.spline_start) + e.spline_offset
+            ww = np.clip(w, 0.0, 1.0)
+            if e.affect_pos:
+                pos = pos + (pl.point(t) - pos) * ww[:, None]
+            if e.spline_align and e.affect_rot:
+                rot = _slerp(rot, _look_quat(pl.tangent(t), e.target_axis), ww)
+    elif e.kind == "SOUND":
+        v = SOUND_DATA.get(e.tex_key)
+        if v is None or not len(v):
+            w = np.zeros(n)
+        else:
+            v = np.asarray(v, dtype=np.float64)
+            if len(v) == 1:
+                lvl = np.full(n, float(v[0]))
+            else:
+                u = np.linspace(0.0, 1.0, n) if n > 1 else np.zeros(n)
+                lvl = np.interp(u, np.linspace(0.0, 1.0, len(v)), v)
+            w = w * lvl
+            vp = np.broadcast_to(P, (n, 3)); vr = np.broadcast_to(R, (n, 3)); vs = np.broadcast_to(S, (n, 3))
+            pos, rot, scl = _apply_values(pos, rot, scl, w, vp, vr, vs, e.uniform_scale)
     elif e.kind == "TARGET" and e.target is not None:
         d = np.asarray(e.target, float)[None, :] - pos
         q = _look_quat(d, e.target_axis)

@@ -177,6 +177,13 @@ def _anim_paths(idd):
     return paths
 
 
+def _gn_or_anim(o):
+    """Objeto que pode mudar sozinho no tempo (animado, com GN/modificadores animados, parent)."""
+    return bool(o.animation_data or o.constraints or o.parent is not None or
+                any(m.type == "NODES" for m in getattr(o, "modifiers", [])) or
+                (getattr(o, "data", None) is not None and getattr(o.data, "animation_data", None)))
+
+
 def needs_per_frame(ob, _seen=None):
     s = ob.nakan_mograph
     _seen = set() if _seen is None else _seen
@@ -208,6 +215,12 @@ def needs_per_frame(ob, _seen=None):
             return True
         if e.kind == "TIME" or (e.kind == "FORMULA" and uses_time(e.formula)):
             return True
+        if e.kind == "SOUND" and e.sound is not None:
+            return True
+        if e.kind == "SHADER" and e.image is not None and e.image.source in {"SEQUENCE", "MOVIE"}:
+            return True
+        if e.kind in {"SPLINE", "VOLUME"} and e.target is not None and _gn_or_anim(e.target):
+            return True
         if e.kind == "INHERIT" and e.target is not None and e.target.nakan_mograph.is_output \
                 and e.target.name not in _seen and needs_per_frame(e.target, _seen):
             return True
@@ -217,6 +230,10 @@ def needs_per_frame(ob, _seen=None):
             if f.shape == "NOISE" and f.noise_speed != 0:
                 return True
             if f.shape in {"FREEZE", "DECAY", "CASCADE"} or (f.shape == "FORMULA" and uses_time(f.formula)):
+                return True
+            if f.shape == "TEXTURE" and f.image is not None and f.image.source in {"SEQUENCE", "MOVIE"}:
+                return True
+            if f.shape in {"VERTEX_MAP", "CURVE", "GEOMETRY"} and f.empty is not None and _gn_or_anim(f.empty):
                 return True
     if any(f.enabled and f.shape == "NOISE" and f.noise_speed != 0 for f in s.push_apart.falloffs):
         return True
@@ -312,6 +329,7 @@ class NMG_OT_bake(bpy.types.Operator):
         r.pipeline.reset_temporal()
         r.pipeline.reset_history()
         r.hist_invalid = False
+        r.pos_hist = {}
 
     def _probe_source(self, ob):
         """A fonte muda no tempo? Compara os clones no início, meio e fim."""

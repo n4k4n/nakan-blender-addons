@@ -7,7 +7,7 @@ from . import output, runtime
 from .props import EFFECTOR_KINDS, FALLOFF_SHAPES
 
 EMPTY_DISPLAY = {"SPHERE": "SPHERE", "BOX": "CUBE", "CYLINDER": "CIRCLE", "CONE": "CONE",
-                 "LINEAR": "SINGLE_ARROW", "TEXTURE": "IMAGE"}
+                 "LINEAR": "SINGLE_ARROW", "TEXTURE": "IMAGE", "RADIAL": "ARROWS"}
 
 
 def _out(context):
@@ -86,6 +86,43 @@ class NMG_OT_effector_add(bpy.types.Operator):
             e.position = (0.0, 0.0, 0.3)
         elif self.kind == "TIME":
             e.rotation = (0.0, 0.0, 1.0)
+        elif self.kind == "SPLINE":
+            # um círculo em volta dos clones para começar (troque pela sua curva)
+            c, size = _clones_center_size(ob)
+            cu = bpy.data.curves.new(f"{ob.name} Spline", "CURVE")
+            cu.dimensions = "3D"
+            sp = cu.splines.new("BEZIER")
+            sp.bezier_points.add(3)
+            r_ = max(size, 0.5)
+            for k, (x, y) in enumerate(((1, 0), (0, 1), (-1, 0), (0, -1))):
+                bp = sp.bezier_points[k]
+                bp.co = (x * r_, y * r_, 0.0)
+                bp.handle_left_type = bp.handle_right_type = "AUTO"
+            sp.use_cyclic_u = True
+            co = bpy.data.objects.new(f"{ob.name} Spline", cu)
+            co.location = c
+            output.link_helper(ob, co)
+            e.target = co
+            e.target_axis = "Y"
+            e.affect_scale = False
+        elif self.kind == "VOLUME":
+            c, size = _clones_center_size(ob)
+            import bmesh
+            me = bpy.data.meshes.new(f"{ob.name} Volume")
+            bm = bmesh.new(); bmesh.ops.create_icosphere(bm, subdivisions=2, radius=max(size * 0.4, 0.1))
+            bm.to_mesh(me); bm.free()
+            vo = bpy.data.objects.new(f"{ob.name} Volume", me)
+            vo.display_type = "WIRE"; vo.hide_render = True
+            vo.location = c
+            output.link_helper(ob, vo)
+            e.target = vo
+            e.position = (0.0, 0.0, 0.5)
+        elif self.kind == "SOUND":
+            e.scale = (1.5, 1.5, 1.5)
+            e.position = (0.0, 0.0, 0.0)
+            e.sound_start = context.scene.frame_start
+        elif self.kind == "GROUP":
+            e.group_size = 2
         s.effector_index = len(s.effectors) - 1
         runtime.mark_dirty(ob)
         return {"FINISHED"}

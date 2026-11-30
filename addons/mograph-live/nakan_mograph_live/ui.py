@@ -72,6 +72,15 @@ def _clone_count(owner):
     return len(r.pipeline.clones) if r is not None and r.pipeline is not None else 0
 
 
+def _image_note(layout, img):
+    if img is None:
+        return
+    if img.source == "MOVIE":
+        layout.label(text="Videos play as their first frame: use an image sequence", icon="ERROR")
+    elif img.source == "SEQUENCE":
+        layout.label(text="Image sequence: follows the frame (Empty's frame settings)", icon="SEQUENCE")
+
+
 def draw_falloffs(layout, owner, target):
     box = layout.box()
     row = box.row(align=True)
@@ -92,8 +101,19 @@ def draw_falloffs(layout, owner, target):
             r2 = col.row(align=True)
             r2.prop(f, "geo_mode", expand=True)
             col.prop(f, "distance")
+        elif f.shape == "VERTEX_MAP":
+            col.prop(f, "empty", text="", icon="MESH_DATA")
+            if f.empty is not None and f.empty.type == "MESH":
+                col.prop_search(f, "vertex_group", f.empty, "vertex_groups", text="")
+        elif f.shape == "CURVE":
+            col.prop(f, "empty", text="", icon="CURVE_DATA")
+            col.row(align=True).prop(f, "curve_mode", expand=True)
+            if f.curve_mode == "DISTANCE":
+                col.prop(f, "distance")
         elif f.shape not in {"INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE", "CASCADE"}:
             col.prop(f, "empty", text="")
+        if f.shape == "RADIAL":
+            col.prop(f, "angle")
         if f.shape == "NOISE":
             rr = col.row(align=True)
             rr.prop(f, "noise_scale"); rr.prop(f, "noise_speed")
@@ -115,6 +135,7 @@ def draw_falloffs(layout, owner, target):
                 col.label(text=str(ex), icon="ERROR")
         elif f.shape == "TEXTURE":
             col.template_ID(f, "image", open="image.open")
+            _image_note(col, f.image)
         elif f.shape == "DECAY":
             col.prop(f, "rate")
         if temporal:
@@ -125,7 +146,7 @@ def draw_falloffs(layout, owner, target):
             if names:
                 col.label(text="Available: " + ", ".join(names[:6]) + ("…" if len(names) > 6 else ""))
         if f.shape not in {"INFINITE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "TEXTURE", "ATTRIBUTE", "GEOMETRY",
-                           "CASCADE"}:
+                           "CASCADE", "VERTEX_MAP", "CURVE"}:
             rr = col.row(align=True)
             rr.prop(f, "softness"); rr.prop(f, "invert", toggle=True)
         elif not temporal:
@@ -173,6 +194,8 @@ def draw_effector(layout, e):
             c.label(text="Weight 0 = still; 1 = full Distance (sweep)", icon="INFO")
         return
     c.prop(e, "strength")
+    c.label(text=f"In Geometry Nodes: {runtime.weight_attr_name(e.name)}"
+                 + (" · progress" if e.kind == "INHERIT" else ""), icon="NODETREE")
     if e.kind in {"DELAY", "SPRING"}:
         if e.kind == "DELAY":
             c.prop(e, "delay")
@@ -241,9 +264,45 @@ def draw_effector(layout, e):
         row = c.row(align=True)
         row.prop(e, "target_axis", expand=True)
         c.prop(e, "attract")
+    elif e.kind == "SPLINE":
+        c.prop(e, "target", text="Curve", icon="CURVE_DATA")
+        if e.target is None:
+            c.label(text="Pick a curve (any object with curve or line geometry)", icon="INFO")
+        c.row().prop(e, "spline_mode", expand=True)
+        if e.spline_mode == "STEP":
+            row = c.row(align=True)
+            row.prop(e, "spline_start"); row.prop(e, "spline_end")
+        c.prop(e, "spline_offset")
+        row = c.row(align=True)
+        row.prop(e, "spline_align")
+        sub = row.row(align=True); sub.active = e.spline_align
+        sub.prop(e, "target_axis", text="")
+        row = c.row(align=True)
+        row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
+    elif e.kind == "GROUP":
+        c.prop(e, "group_size")
+        c.label(text="Its Strength and falloff multiply the effectors below it", icon="INFO")
     else:
+        if e.kind == "SOUND":
+            c.template_ID(e, "sound", open="sound.open")
+            c.row().prop(e, "sound_mode", expand=True)
+            row = c.row(align=True)
+            row.prop(e, "sound_start"); row.prop(e, "sound_gain")
+            row = c.row(align=True)
+            row.prop(e, "sound_floor"); row.prop(e, "sound_smooth")
+            if e.sound_mode == "SPECTRUM":
+                row = c.row(align=True)
+                row.prop(e, "freq_low"); row.prop(e, "freq_high")
+                c.label(text="One band per clone, low to high in ID order", icon="INFO")
+            c.label(text="The level (0–1) multiplies the values below", icon="INFO")
+        elif e.kind == "VOLUME":
+            c.prop(e, "target", text="Mesh", icon="MESH_DATA")
+            c.prop(e, "volume_edge")
+            if e.target is not None and e.target.type != "MESH":
+                c.label(text="The volume must be a mesh", icon="ERROR")
         if e.kind == "SHADER":
             c.template_ID(e, "image", open="image.open")
+            _image_note(c, e.image)
             c.prop(e, "target", text="Projection")
             if e.target is None:
                 c.label(text="No Empty: the image covers the clones seen from above", icon="INFO")
@@ -535,8 +594,9 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         layout.operator("nakan_mograph.add_reader", icon="GEOMETRY_NODES")
         layout.operator("nakan_mograph.add_tracer", icon="CURVE_BEZCURVE")
         col = layout.column(align=True)
-        col.label(text="Or in your Geometry Nodes: Add > MoGraph > Read Clones", icon="INFO")
-        col.label(text="Attributes: color, clone_index, piece_index, w_<effector>, plus the Geometry Nodes ones")
+        col.label(text="Or in Geometry Nodes: Shift+A > MoGraph > Read Clones / Clone Info", icon="INFO")
+        col.label(text="Per clone: color, clone_index, clone_id, piece_index, rest_position,")
+        col.label(text="offset, velocity, speed, progress, w_<effector> + your GN attributes")
         col = layout.column(align=True)
         col.operator("nakan_mograph.refresh_source", icon="FILE_REFRESH")
         col.operator("nakan_mograph.toggle_original",

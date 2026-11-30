@@ -291,6 +291,10 @@ def _ensure_attrs(me):
         a.new(ATTR_DEAD, "BOOLEAN", "POINT")
 
 
+_STATIC = {"rest_position", "clone_id"}
+_written = {}     # (malha, atributo) → (id do array, total): pula reescrever o que não mudou
+
+
 def _write_extra(me, extra):
     """Atributos do GN que passam para os clones. Cada array tem N linhas (repete em
     todos os frames) ou F×N linhas (já por frame, achatado)."""
@@ -317,6 +321,13 @@ def _write_extra(me, extra):
             a.remove(a[nm])
         if nm not in a:
             a.new(nm, dtype, "POINT")
+            _written.pop((me.session_uid, nm), None)
+        if nm in _STATIC:              # arrays guardados pelo runtime enquanto os clones não mudam
+            src_id = id(extra[nm])
+            if frames == 1 and _written.get((me.session_uid, nm)) == (src_id, total):
+                keep.add(nm)
+                continue
+            _written[(me.session_uid, nm)] = (src_id, total) if frames == 1 else None
         full = np.concatenate([arr] * frames) if frames > 1 else arr
         a[nm].data.foreach_set(key, full.ravel())
         keep.add(nm)

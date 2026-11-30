@@ -17,7 +17,7 @@ class _RT:
     __slots__ = ("pipeline", "names", "dirty", "source_dirty", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
                  "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names",
-                 "channels", "time_dep", "src_dynamic")
+                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra")
 
     def __init__(self):
         self.pipeline = None
@@ -42,6 +42,10 @@ class _RT:
         self.channels = {}            # alvos dos canais da fonte (Inheritance → Canal da fonte)
         self.time_dep = None          # o resultado depende do frame? (None = recalcular)
         self.src_dynamic = False      # a fonte pode mudar com o tempo (GN, animação)
+        self.pos_hist = {}            # frame → (ids, posições) para a velocidade
+        self.last_vel = None
+        self.spec_kinds = []
+        self.static_extra = (None, {})   # (clones, atributos que não mudam por frame)
 
 
 _state = {}
@@ -215,11 +219,26 @@ def _fps():
     return sc.render.fps / max(sc.render.fps_base, 1e-6)
 
 
-def texture_key(img):
-    """Registra a imagem para o motor (pixels em cache) e devolve a chave."""
+def texture_key(img, empty=None):
+    """Registra a imagem para o motor (pixels em cache) e devolve a chave.
+    Sequência de imagens: o arquivo do frame atual (frames do Empty de imagem, se houver)."""
     if img is None:
         return None
     from .engine import falloff as _fo
+    if img.source == "SEQUENCE":
+        from . import extras
+        path = extras.sequence_frame_path(img, bpy.context.scene.frame_current, empty)
+        if path is None:
+            return None
+        key = ("seq", path)
+        if key not in _fo.TEXTURES:
+            px = extras.load_pixels(path)
+            if px is None:
+                return None
+            for k in [k for k in _fo.TEXTURES if k[0] == "seq"][:-4]:
+                del _fo.TEXTURES[k]
+            _fo.TEXTURES[key] = px
+        return key
     try:
         w, h = img.size
     except Exception:
@@ -400,6 +419,17 @@ def geometry_field_key(ob, f):
     return key
 
 
+def _field_key(ob, f):
+    if f.shape == "TEXTURE":
+        return texture_key(f.image, f.empty)
+    if f.shape == "GEOMETRY":
+        return geometry_field_key(ob, f)
+    if f.shape in {"VERTEX_MAP", "CURVE"}:
+        from . import extras
+        return extras.vertex_map_key(ob, f) if f.shape == "VERTEX_MAP" else extras.curve_field_key(ob, f)
+    return None
+
+
 def falloff_specs(ob, falloffs):
     from .engine.falloff import NO_EMPTY
     to_out = np.array(ob.matrix_world.inverted())
@@ -427,8 +457,8 @@ def falloff_specs(ob, falloffs):
                                time=round(t, 6) if f.shape == "NOISE" else 0.0,
                                contour=f.contour, steps=int(f.steps), out_min=float(f.out_min),
                                out_max=float(f.out_max), formula=f.formula if f.shape == "FORMULA" else "",
-                               tex_key=texture_key(f.image) if f.shape == "TEXTURE" else
-                               (geometry_field_key(ob, f) if f.shape == "GEOMETRY" else None),
+                               tex_key=_field_key(ob, f),
+                               angle=float(f.angle),
                                rate=float(f.rate), attr=f.attr_name if f.shape == "ATTRIBUTE" else "",
                                cascade_start=float(f.cascade_start), cascade_spacing=float(f.cascade_spacing),
                                cascade_duration=float(f.cascade_duration),
@@ -468,8 +498,34 @@ def effector_specs(ob, with_map=False):
             if e.node_group is None:
                 continue
             tex = gn_key(ob, ei, e.node_group)
+        falloffs = falloff_specs(ob, e.falloffs)
+        kind = e.kind
+        if e.kind == "SPLINE":
+            from . import extras
+            if e.target is None:
+                continue
+            tex = extras.spline_key(ob, e.target)
+            if tex is None:
+                continue
+        if e.kind == "SOUND":
+            from . import extras
+            tex = extras.sound_key(ob, ei, e)
+            if tex is None:
+                continue
+        if e.kind == "VOLUME":
+            # Plain que só age dentro da malha: o volume entra como mais uma camada (Multiply)
+            if e.target is None or e.target.type != "MESH":
+                continue
+            from types import SimpleNamespace
+            vk = geometry_field_key(ob, SimpleNamespace(empty=e.target, geo_mode="VOLUME",
+                                                        distance=float(e.volume_edge)))
+            if vk is None:
+                continue
+            vol = FalloffSpec(shape="GEOMETRY", tex_key=vk, blend="MULTIPLY")
+            falloffs = (falloffs + (vol,)) if falloffs else (FalloffSpec(shape="GEOMETRY", tex_key=vk),)
+            kind = "PLAIN"
         if e.kind == "SHADER":
-            tex = texture_key(e.image)
+            tex = texture_key(e.image, e.target)
             if e.target is not None:
                 pinv = tuple(np.round(_plane_inv(ob, e.target).ravel(), 9))
             else:
@@ -483,7 +539,7 @@ def effector_specs(ob, with_map=False):
                     M = np.eye(4); M[:3, :3] *= hs; M[:3, 3] = ctr
                     pinv = tuple(np.round(np.linalg.inv(M).ravel(), 9))
         out.append(EffectorSpec(
-            kind=e.kind, strength=float(e.strength), position=tuple(e.position), rotation=tuple(e.rotation),
+            kind=kind, strength=float(e.strength), position=tuple(e.position), rotation=tuple(e.rotation),
             scale=tuple(e.scale), uniform_scale=bool(e.uniform_scale), seed=int(e.seed),
             noise_scale=float(e.noise_scale), time=round(_time() * float(e.noise_speed) * 0.05, 6) if e.kind == "NOISE" else 0.0,
             target=tgt, target_axis=e.target_axis, attract=float(e.attract),
@@ -491,7 +547,9 @@ def effector_specs(ob, with_map=False):
             affect_pos=bool(e.affect_pos), affect_rot=bool(e.affect_rot), affect_scale=bool(e.affect_scale),
             affect_color=bool(e.affect_color), color=tuple(round(float(x), 6) for x in e.color),
             formula=e.formula if e.kind == "FORMULA" else "", tex_key=tex, matrix_inv=pinv,
-            falloffs=falloff_specs(ob, e.falloffs)))
+            spline_mode=e.spline_mode, spline_start=float(e.spline_start), spline_end=float(e.spline_end),
+            spline_offset=float(e.spline_offset), spline_align=bool(e.spline_align), group_size=int(e.group_size),
+            falloffs=falloffs))
         smap.append(ei)
     return (tuple(out), smap) if with_map else tuple(out)
 
@@ -669,6 +727,7 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
             projectors[si_] = _projector(ob, r, dg, e, slot=ei + 1)
     r.spec_map = smap
     r.weight_names = [weight_attr_name(s.effectors[ei].name) for ei in smap]
+    r.spec_kinds = [s.effectors[ei].kind for ei in smap]
     frame = bpy.context.scene.frame_current
     start = frame_start_for(ob)
     if r.hist_invalid:
@@ -702,7 +761,28 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     r.last_rot = rot
     r.last_scl = scl
     r.last_weights = list(getattr(r.pipeline, "last_weights", []))
+    _velocity(r, frame, pos)
     return pos, rot, scl
+
+
+def _velocity(r, frame, pos):
+    """Velocidade (unidades por segundo) comparando com o frame anterior, casando pelo ID."""
+    ids = np.asarray(getattr(r.pipeline.clones, "ids", np.arange(len(pos))))
+    prev = r.pos_hist.get(frame - 1)
+    vel = np.zeros_like(pos)
+    if prev is not None:
+        pid, ppos = prev
+        if len(pid) == len(ids) and np.array_equal(pid, ids):
+            vel = (pos - ppos) * _fps()
+        elif len(pid):
+            o = np.argsort(pid)
+            k = np.clip(np.searchsorted(pid[o], ids), 0, len(pid) - 1)
+            hit = pid[o][k] == ids
+            vel[hit] = (pos[hit] - ppos[o][k][hit]) * _fps()
+    r.last_vel = vel
+    r.pos_hist[frame] = (ids.copy(), np.array(pos, copy=True))
+    for f in [f for f in r.pos_hist if f < frame - 1 or f > frame + 1]:
+        del r.pos_hist[f]
 
 
 def frame_start_for(ob):
@@ -754,11 +834,29 @@ def passthrough(r):
         return {}
     out = {k: v for k, v in getattr(r.pipeline.clones, "attrs", {}).items()
            if not k.startswith("nmg_") and k != "color"}
-    n = len(r.pipeline.clones)
-    for nm, w in zip(getattr(r, "weight_names", []) or [], r.last_weights or []):
+    c = r.pipeline.clones
+    n = len(c)
+    progress = None
+    for nm, w, kind in zip(getattr(r, "weight_names", []) or [], r.last_weights or [],
+                           getattr(r, "spec_kinds", []) or []):
         w = np.asarray(w, dtype=np.float32)
         if w.shape == (n,) and nm not in out:
             out[nm] = w
+        if kind == "INHERIT" and w.shape == (n,):
+            progress = np.clip(w, 0.0, 1.0)          # o último Inheritance da pilha
+    # dados por clone para o Geometry Nodes (node Clone Info): quem já veio do GN da fonte tem prioridade
+    if r.static_extra[0] is not c:           # mesmos clones → mesmos arrays (a escrita pula o que não mudou)
+        r.static_extra = (c, {"rest_position": c.rest_pos.astype(np.float32),
+                              "clone_id": np.asarray(getattr(c, "ids", np.arange(n))).astype(np.int32)})
+    extra = dict(r.static_extra[1])
+    if r.last_pos is not None and len(r.last_pos) == n:
+        extra["offset"] = (np.asarray(r.last_pos) - c.rest_pos).astype(np.float32)
+    if r.last_vel is not None and len(r.last_vel) == n:
+        extra["velocity"] = np.asarray(r.last_vel, dtype=np.float32)
+        extra["speed"] = np.linalg.norm(r.last_vel, axis=1).astype(np.float32)
+    extra["progress"] = progress.astype(np.float32) if progress is not None else np.zeros(n, np.float32)
+    for k, v in extra.items():
+        out.setdefault(k, v)
     return out
 
 

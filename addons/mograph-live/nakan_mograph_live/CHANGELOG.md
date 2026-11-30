@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.0 — New effectors and fields, clone data in Geometry Nodes
+### Effectors
+- **Spline**: moves the clones onto a curve, in ID order (Start/End) or to the nearest point, with Offset to
+  slide them along it (loops on closed curves) and Follow Curve to turn them along it. Adding it creates a
+  circle to start with.
+- **Sound**: an audio file drives Position/Rotation/Scale, by its volume or as a spectrum (one frequency
+  band per clone, low to high). Start Frame, Gain, Floor, Smooth, Low/High.
+- **Volume**: acts only on the clones inside a mesh, with a soft Edge.
+- **Group**: one Strength and falloff that multiply the effectors right below it.
+### Fields
+- **Radial**: clock wipe around an Empty's Z axis (animate Angle 0→360°).
+- **Vertex Map**: the weight of a vertex group of a mesh, at the nearest vertex.
+- **Curve**: near a curve, or the position along it.
+- Texture field and Shader effector play **image sequences** (frame settings of the image Empty).
+### Geometry Nodes
+- Every clone now carries `rest_position`, `offset`, `velocity`, `speed`, `progress` (how far it went
+  towards its Inheritance target, 0–1) and `clone_id`, live and in the bake.
+- New nodes in **Shift+A > MoGraph**: **Clone Info** (all the data of each clone as fields, by index, plus
+  any attribute by name, e.g. an effector's weight) and **Nearest Clone** (the same data from the clone
+  nearest to each point of any geometry, with the distance).
+- Each effector shows the name of its weight attribute in the panel.
+
 ## 1.0.0 — Always live, faster, in English
 ### Always live
 - No more Live Edit mode. Every MoGraph recalculates on its own when you change a setting, move an

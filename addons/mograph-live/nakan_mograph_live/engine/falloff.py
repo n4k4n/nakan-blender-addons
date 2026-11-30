@@ -18,6 +18,9 @@ Formas (espaço local do Empty; tamanho 1 = tamanho de exibição do Empty):
   CASCADE   um clone depois do outro, na ordem do ID: cada um vai de 0 a 1 em Duração
             frames, começando Início + posição × Espaçamento (espaçamento menor que a
             duração = movimentos se sobrepõem)
+  RADIAL    "relógio" em volta do Z do Empty: peso 1 do eixo X até Angle (anime 0→360°)
+  VERTEX_MAP peso de um vertex group de uma malha (vértice mais perto)
+  CURVE     perto de uma curva (Distance) ou a posição ao longo dela (Along, 0→1)
 Softness: largura da borda suave (fração do tamanho). Invert. Combinação com os
 falloffs anteriores: ADD, SUBTRACT, MULTIPLY, MIN, MAX.
 Remapeamento por camada (antes de Invert/Peso): Contorno (Smooth, Ease In/Out,
@@ -58,6 +61,7 @@ class FalloffSpec:
     cascade_spacing: float = 2.0    # CASCADE: frames entre o início de um clone e o do próximo
     cascade_duration: float = 12.0  # CASCADE: frames que cada clone leva de 0 a 1
     cascade_reverse: bool = False   # CASCADE: do último para o primeiro
+    angle: float = 3.14159265       # RADIAL: abertura (radianos)
 
 
 def _smooth(t):
@@ -138,7 +142,7 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             if a.ndim == 2:                       # cor → luminância; vetor → comprimento
                 a = a[:, :3] @ np.array([0.2126, 0.7152, 0.0722]) if a.shape[1] == 4 else np.linalg.norm(a, axis=1)
             w = np.clip(a, 0.0, 1.0)
-    elif f.shape == "GEOMETRY":
+    elif f.shape in ("GEOMETRY", "VERTEX_MAP", "CURVE"):
         v = FIELD_DATA.get(f.tex_key)
         w = np.asarray(v, dtype=np.float64) if v is not None and len(v) == n else np.zeros(n)
     elif f.shape == "RANDOM":
@@ -176,6 +180,14 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             r = np.sqrt(x * x + y * y)
             inside_h = _edge(np.where(z > 0, z, 1e9), f.softness) * (z > 0)
             w = np.minimum(inside_h, _edge(r / np.maximum(z, 1e-9), f.softness)) * (z > 0)
+        elif f.shape == "RADIAL":
+            a = np.mod(np.arctan2(y, x), 2.0 * np.pi) / (2.0 * np.pi)      # 0→1 a partir do +X, anti-horário
+            sweep = float(f.angle) / (2.0 * np.pi)
+            if sweep >= 1.0:
+                w = np.ones(n)
+            else:
+                soft = max(float(f.softness) * 0.25, 1e-6)
+                w = _smooth((sweep - a) / soft)
         elif f.shape == "LINEAR":
             # −Z cheio, +Z vazio; a borda tem largura = softness (em unidades do Empty)
             soft = max(f.softness, 1e-6)
