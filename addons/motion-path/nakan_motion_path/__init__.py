@@ -36,17 +36,21 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
                            description="Frame where the motion reaches the last point")
     linked: BoolProperty(name="Linked", default=False,
                          description="The curve drives the target's location animation")
-    live: BoolProperty(name="Live", default=True, update=_resync,
-                       description="Rewrite the animation while you edit the curve")
+    live: BoolProperty(name="Live Update", default=True, update=_resync,
+                       description="Rewrite the animation while you edit the curve. Turn off for very long paths and press Rewrite Keys Now")
     show_frames: BoolProperty(name="Show Frames", default=True,
                               description="Draw a dot per frame along the curve and the frame at each point")
     rough_action: PointerProperty(type=bpy.types.Action, name="Rough Animation")
     retime_mode: EnumProperty(name="Time Shift", update=_resync, items=[
-        ("RIPPLE", "Ripple", "Ctrl+T: the points after the one you drag move by the same amount"),
-        ("LOCAL", "Local", "Ctrl+T moves only the selected points (and the proportional falloff); neighbors are pushed only when bumped"),
+        ("RIPPLE", "Ripple", "The points after the ones you shift move by the same amount"),
+        ("LOCAL", "Local", "Only the selected points move (and their proportional falloff). Neighbors move only when bumped"),
     ])
-    frames_per_degree: FloatProperty(name="Frames per Degree", default=1.0, min=0.01, soft_max=10.0, update=_resync,
+    frames_per_degree: FloatProperty(name="Frames per 1°", default=1.0, min=0.01, soft_max=10.0, update=_resync,
                                      description="Ctrl+T: how many frames one degree of tilt shifts a point")
+    space: EnumProperty(name="Space", default="WORLD", items=[
+        ("WORLD", "World", "The curve is in world space"),
+        ("PARENT", "Parent", "The curve hangs from the target's parent and moves with it"),
+    ])
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
@@ -57,7 +61,7 @@ class NKPATH_OT_create(bpy.types.Operator):
     bl_idname = "nkpath.create"
     bl_label = "Create Motion Path"
     bl_description = ("Create a smooth curve from the movement of the active object or pose bone. "
-                      "Without a parent, the curve then drives the animation")
+                      "Editing the curve then changes the animation")
     bl_options = {"REGISTER", "UNDO"}
 
     frame_range: EnumProperty(name="Range", items=[
@@ -73,6 +77,9 @@ class NKPATH_OT_create(bpy.types.Operator):
                           description="Automatic points: smaller = more points, closer to the movement")
     smooth: FloatProperty(name="Smoothness", default=1.0, min=0.0, soft_max=2.0,
                           description="Handle length: 0 = straight lines between poses, 1 = smooth")
+    follow_parent: BoolProperty(name="Follow Parent", default=True,
+                                description=("With a parent: the curve is the movement relative to the parent, hangs from it "
+                                             "and drives the animation. Off: a reference trace of the world movement"))
 
     @classmethod
     def poll(cls, context):
@@ -97,18 +104,21 @@ class NKPATH_OT_create(bpy.types.Operator):
         if mode == "POSE":
             bpy.ops.object.mode_set(mode="OBJECT")
         try:
-            cob, linked, n = path.create(context, ob, bone, rng[0], rng[1], self.control, self.detail, self.smooth)
+            cob, linked, n = path.create(context, ob, bone, rng[0], rng[1], self.control, self.detail, self.smooth,
+                                         self.follow_parent)
         finally:
             if mode == "POSE":
                 context.view_layer.objects.active = ob
                 bpy.ops.object.mode_set(mode="POSE")
         if cob is None:
-            self.report({"WARNING"}, "The target does not move and has a parent: nothing to trace or drive.")
+            self.report({"WARNING"}, "The target does not move: nothing to trace.")
             return {"CANCELLED"}
-        if linked:
+        if linked and cob.nkpath.space == "PARENT":
+            self.report({"INFO"}, f"Motion path with {n} points, following the parent. Edit the curve to change the animation.")
+        elif linked:
             self.report({"INFO"}, f"Motion path with {n} points. Edit the curve to change the animation.")
         else:
-            self.report({"INFO"}, f"Trace with {n} points (the target has a parent, so it is not linked).")
+            self.report({"INFO"}, f"Reference trace with {n} points (world movement, not linked).")
         return {"FINISHED"}
 
 
@@ -121,7 +131,7 @@ def _active_path(context):
 
 class NKPATH_OT_update(bpy.types.Operator):
     bl_idname = "nkpath.update"
-    bl_label = "Update Animation"
+    bl_label = "Rewrite Keys Now"
     bl_description = "Rewrite the target's animation from the curve now"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -157,9 +167,9 @@ class NKPATH_OT_even_speed(bpy.types.Operator):
 
 class NKPATH_OT_match_timing(bpy.types.Operator):
     bl_idname = "nkpath.match_timing"
-    bl_label = "Match Original Timing"
-    bl_description = ("Set the radii so the target passes each point on the frame of the original pose "
-                      "(only while the point count is the same as when the path was created)")
+    bl_label = "Match Pose Timing"
+    bl_description = ("Set the radii so the target passes each point on the frame of your original pose. "
+                      "Works while the curve has the same number of points it was created with")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -218,7 +228,7 @@ class NKPATH_OT_convert(bpy.types.Operator):
         res = path.evaluate(cob)
         s.key_times = ",".join(f"{t:.3f}" for t in res[2])
         others = [o for o in context.selected_objects if o != cob]
-        msg = "Motion path ready. Pick a Target and press Link to Target."
+        msg = "Motion path ready. Pick a Target in the panel and press Link to Target."
         if len(others) == 1:
             ob = others[0]
             bone = ""
@@ -226,19 +236,21 @@ class NKPATH_OT_convert(bpy.types.Operator):
                 bone = ob.data.bones.active.name
             s.target, s.bone = ob, bone
             if anim.has_parent(ob, bone):
-                msg = f"{anim.label(ob, bone)} has a parent: clear it, then press Link to Target."
-            else:
-                s.rough_action = anim.backup_action(ob)
-                s.linked = True
-                path.sync(cob)
-                msg = f"{anim.label(ob, bone)} now follows the curve."
+                context.view_layer.update()
+                path.attach_to_parent(cob, ob, bone)
+            s.rough_action = anim.backup_action(ob)
+            s.linked = True
+            path.sync(cob)
+            msg = f"{anim.label(ob, bone)} now follows the curve."
+            if s.space == "PARENT":
+                msg += " The curve was parented to its parent, so both move together."
         self.report({"INFO"}, " ".join([msg] + notes))
         return {"FINISHED"}
 
 
 class NKPATH_OT_reset_shifts(bpy.types.Operator):
     bl_idname = "nkpath.reset_shifts"
-    bl_label = "Reset Time Shifts"
+    bl_label = "Clear Time Shifts"
     bl_description = "Clear every Ctrl+T time shift (tilt back to 0)"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -257,8 +269,8 @@ class NKPATH_OT_reset_shifts(bpy.types.Operator):
 
 class NKPATH_OT_restore(bpy.types.Operator):
     bl_idname = "nkpath.restore"
-    bl_label = "Restore Rough Animation"
-    bl_description = "Put back the original location keys and unlink the curve (it stays as a trace)"
+    bl_label = "Restore Original Keys"
+    bl_description = "Put back the location keys you had before the path, and unlink the curve (it stays as a reference)"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -279,19 +291,29 @@ class NKPATH_OT_restore(bpy.types.Operator):
 class NKPATH_OT_relink(bpy.types.Operator):
     bl_idname = "nkpath.relink"
     bl_label = "Link to Target"
-    bl_description = "Let the curve drive the target's animation again"
+    bl_description = ("Let the curve drive the target's location. If the target has a parent, the curve is "
+                      "parented to it too (keeping its current shape) and both move together")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
         c = _active_path(context)
-        if c is None or c.nkpath.linked or c.nkpath.target is None:
+        if c is None or c.nkpath.target is None:
             return False
-        return not anim.has_parent(c.nkpath.target, c.nkpath.bone)
+        return not path.can_drive(c)
 
     def execute(self, context):
         c = _active_path(context)
         s = c.nkpath
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        if anim.has_parent(s.target, s.bone):
+            if not path.parent_matches(c, s.target, s.bone):
+                context.view_layer.update()
+                path.attach_to_parent(c, s.target, s.bone)
+            s.space = "PARENT"
+        elif s.space == "PARENT":
+            path.detach_from_parent(c)
         if s.rough_action is None:
             s.rough_action = anim.backup_action(s.target)
         s.linked = True
@@ -325,12 +347,30 @@ class NKPATH_OT_select_target(bpy.types.Operator):
         return {"FINISHED"}
 
 
-# ------------------------------------------------------------------ panel
+# ------------------------------------------------------------------ panels
+def _wrap(layout, context, text, icon="NONE"):
+    """Label that wraps to the sidebar width (long texts never get cut)."""
+    import textwrap
+    width = context.region.width if context.region else 300
+    chars = max(16, int((width - (48 if icon != "NONE" else 24)) / (7.0 * context.preferences.view.ui_scale)))
+    col = layout.column(align=True)
+    col.scale_y = 0.85
+    for i, line in enumerate(textwrap.wrap(text, chars) or [""]):
+        col.label(text=line, icon=icon if i == 0 else ("BLANK1" if icon != "NONE" else "NONE"))
+
+
+def _parent_label(ob, bone):
+    par, pbone = anim.parent_of(ob, bone)
+    if par is None:
+        return ""
+    return f"{par.name} › {pbone}" if pbone else par.name
+
+
 class NKPATH_PT_main(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Motion Path"
-    bl_label = "Nakan Motion Path"
+    bl_label = "Motion Path"
 
     def draw(self, context):
         layout = self.layout
@@ -340,75 +380,151 @@ class NKPATH_PT_main(bpy.types.Panel):
             return
         act = context.active_object
         if act is not None and act.type == "CURVE" and context.mode in {"OBJECT", "EDIT_CURVE"}:
-            box = layout.box()
-            box.label(text=f"Curve: {act.name}", icon="CURVE_BEZCURVE")
-            box.label(text="Use it as a motion path. To link an object now,")
-            box.label(text="select the object first, then this curve.")
-            layout.operator("nkpath.convert", icon="CON_FOLLOWPATH")
-            layout.separator()
-            layout.label(text="Or make a path from this curve's own motion:")
+            self.draw_curve(layout, context, act)
+            return
         ob, bone = anim.target_from_context(context)
         if ob is None:
-            layout.label(text="Select an object or a pose bone.", icon="INFO")
+            _wrap(layout, context, "Select an object, or a bone in Pose Mode.", "INFO")
             return
+        self.draw_target(layout, context, ob, bone)
+
+    def draw_curve(self, layout, context, act):
+        box = layout.box()
+        box.label(text=act.name, icon="CURVE_BEZCURVE")
+        _wrap(box, context, "Use this curve as a motion path.")
+        _wrap(box, context, "To bind an object right away: select the object, then Shift-click this curve.", "INFO")
+        layout.operator("nkpath.convert", icon="CON_FOLLOWPATH")
+
+    def draw_target(self, layout, context, ob, bone):
         box = layout.box()
         box.label(text=anim.label(ob, bone), icon="BONE_DATA" if bone else "OBJECT_DATA")
         if anim.has_parent(ob, bone):
-            box.label(text="Has a parent: the curve will be a trace", icon="TRACKER")
-        elif anim.action_frame_range(ob, bone) is None:
-            box.label(text="No animation: a starter curve will be made", icon="CURVE_BEZCURVE")
+            _wrap(box, context, f"Moves with its parent ({_parent_label(ob, bone)}).", "LINKED")
+            col = layout.column(align=True)
+            col.scale_y = 1.3
+            op = col.operator("nkpath.create", text="Create Motion Path", icon="CURVE_BEZCURVE")
+            op.follow_parent = True
+            _wrap(layout, context, "The curve hangs from the parent and drives the movement relative to it.")
+            layout.separator()
+            op = layout.operator("nkpath.create", text="Trace World Movement", icon="TRACKER")
+            op.follow_parent = False
+            _wrap(layout, context, "A reference curve of where it goes in the world. It doesn't drive anything.")
+            return
+        if anim.action_frame_range(ob, bone) is None:
+            _wrap(box, context, "No animation yet: you'll get a starter curve to shape.", "INFO")
         else:
-            box.label(text="No parent: the curve will drive it", icon="LINKED")
-        op = layout.operator("nkpath.create", icon="CURVE_BEZCURVE")
-        layout.label(text="Tip: block the poses with a few location keys first.", icon="INFO")
+            _wrap(box, context, "Editing the curve will change its animation.", "LINKED")
+        col = layout.column()
+        col.scale_y = 1.3
+        col.operator("nkpath.create", icon="CURVE_BEZCURVE")
+        _wrap(layout, context, "Tip: block the poses with a few location keys first.")
 
     def draw_path(self, layout, context, c):
         s = c.nkpath
         box = layout.box()
-        tgt = anim.label(s.target, s.bone) if s.target else "(missing)"
-        box.label(text=tgt, icon="BONE_DATA" if s.bone else "OBJECT_DATA")
-        if s.linked and path.can_drive(c):
-            box.label(text="Linked: editing the curve changes the animation", icon="LINKED")
-        elif s.linked:
-            box.label(text="Linked, but the target now has a parent", icon="ERROR")
+        if s.target is None:
+            box.label(text="No target", icon="ERROR")
         else:
-            box.label(text="Trace only (not driving the animation)", icon="TRACKER")
+            box.label(text=anim.label(s.target, s.bone), icon="BONE_DATA" if s.bone else "OBJECT_DATA")
+        if path.can_drive(c):
+            if s.space == "PARENT":
+                _wrap(box, context, f"Drives the animation, following the parent ({_parent_label(s.target, s.bone)}).", "LINKED")
+            else:
+                _wrap(box, context, "Drives the animation.", "LINKED")
+        else:
+            if s.linked:
+                _wrap(box, context, "Not driving: the target's parent changed.", "ERROR")
+            else:
+                _wrap(box, context, "Reference only: editing it doesn't change the animation.", "UNLINKED")
             col = box.column(align=True)
             col.prop(s, "target", text="Target")
             if s.target and s.target.type == "ARMATURE":
                 col.prop_search(s, "bone", s.target.pose, "bones", text="Bone")
+            box.operator("nkpath.relink", icon="LINKED")
             if s.target and anim.has_parent(s.target, s.bone):
-                box.label(text="Clear its parent to link it to this curve", icon="INFO")
+                _wrap(box, context, "It has a parent: the curve will be parented to it too and keep its current shape.")
+            elif s.space == "PARENT":
+                _wrap(box, context, "It has no parent anymore: the curve will be unparented and keep its current shape.")
         row = layout.row(align=True)
-        row.prop(s, "frame_start"); row.prop(s, "frame_end")
-        if s.written_end > s.written_start:
-            layout.label(text=f"Animation: frames {s.written_start}–{s.written_end}", icon="TIME")
-        row = layout.row(align=True)
-        row.prop(s, "live", toggle=True, icon="REC")
-        row.prop(s, "show_frames", toggle=True, icon="DOT")
-        row = layout.row(align=True)
-        row.prop(s, "retime_mode", expand=True)
-        layout.prop(s, "frames_per_degree")
+        row.operator("nkpath.select_target", icon="RESTRICT_SELECT_OFF")
+        if s.linked and s.rough_action is not None:
+            row.operator("nkpath.restore", text="Restore Keys", icon="LOOP_BACK")
+
+
+class _PathSub:
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Motion Path"
+    bl_parent_id = "NKPATH_PT_main"
+
+    @classmethod
+    def poll(cls, context):
+        return _active_path(context) is not None
+
+
+class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
+    bl_label = "Timing"
+
+    def draw(self, context):
+        layout = self.layout
+        s = _active_path(context).nkpath
         col = layout.column(align=True)
-        col.operator("nkpath.update", icon="FILE_REFRESH")
+        col.prop(s, "frame_start", text="Frame Start")
+        col.prop(s, "frame_end", text="End")
+        if s.written_end > s.written_start and (s.written_start, s.written_end) != (s.frame_start, s.frame_end):
+            _wrap(layout, context, f"With time shifts the keys go from {s.written_start} to {s.written_end}.", "TIME")
+        _wrap(layout, context, "Alt+S on a point: bigger radius = slower around it.", "IPO_EASE_IN_OUT")
+        col = layout.column(align=True)
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
-        col.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
         col.operator("nkpath.match_timing", icon="KEYFRAME")
-        col = layout.column(align=True)
-        if s.linked:
-            col.operator("nkpath.restore", icon="LOOP_BACK")
+
+
+class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
+    bl_label = "Time Shift (Ctrl+T)"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        s = _active_path(context).nkpath
+        _wrap(layout, context, "Ctrl+T on points drags them earlier or later in time.", "TIME")
+        layout.row().prop(s, "retime_mode", expand=True)
+        if s.retime_mode == "RIPPLE":
+            _wrap(layout, context, "The points after them move too.")
         else:
-            col.operator("nkpath.relink", icon="LINKED")
-        col.operator("nkpath.select_target", icon="RESTRICT_SELECT_OFF")
-        help_ = layout.column(align=True)
-        help_.label(text="Tab: edit points and handles", icon="EDITMODE_HLT")
-        help_.label(text="Alt+S on a point: bigger = slower there", icon="IPO_EASE_IN_OUT")
-        help_.label(text="Ctrl+T on points: drag them earlier/later in time", icon="TIME")
-        help_.label(text="O: proportional editing for both", icon="PROP_ON")
+            _wrap(layout, context, "Only the selected points move. Neighbors are pushed when bumped.")
+        layout.prop(s, "frames_per_degree")
+        layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
+
+
+class NKPATH_PT_options(_PathSub, bpy.types.Panel):
+    bl_label = "Options"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        s = _active_path(context).nkpath
+        col = layout.column(align=True)
+        col.prop(s, "show_frames", text="Show Frame Dots")
+        col.prop(s, "live")
+        layout.operator("nkpath.update", icon="FILE_REFRESH")
+
+
+class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
+    bl_label = "Shortcuts"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        for icon, text in (("EDITMODE_HLT", "Tab: edit points and handles"),
+                           ("IPO_EASE_IN_OUT", "Alt+S: easing (radius)"),
+                           ("TIME", "Ctrl+T: shift in time"),
+                           ("PROP_ON", "O: proportional, wheel: size")):
+            col.label(text=text, icon=icon)
 
 
 classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
-           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_select_target, NKPATH_PT_main)
+           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_select_target,
+           NKPATH_PT_main, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_options, NKPATH_PT_shortcuts)
 
 
 def register():

@@ -117,16 +117,67 @@ def action_frame_range(ob, bone):
     return int(np.floor(min(ks))), int(np.ceil(max(ks)))
 
 
+# ------------------------------------------------------------------ parent space
+def parent_of(ob, bone):
+    """(parent object, parent bone name) the target moves with, or (None, "")."""
+    if bone:
+        pb = ob.pose.bones.get(bone)
+        if pb is not None and pb.parent is not None:
+            return ob, pb.parent.name
+        return None, ""
+    if ob.parent is None:
+        return None, ""
+    return ob.parent, (ob.parent_bone if ob.parent_type == "BONE" else "")
+
+
+def _safe_inv(M):
+    try:
+        return M.inverted()
+    except ValueError:
+        return M.inverted_safe()
+
+
+def drive_matrix(ob, bone):
+    """4x4 (current frame) that takes the location channel values (+ delta for objects)
+    to world space. Without a parent it is constant; with one it moves with the parent."""
+    if bone:
+        pb = ob.pose.bones[bone]
+        return np.array(ob.matrix_world @ pb.matrix @ _safe_inv(pb.matrix_basis))
+    return np.array(ob.matrix_world @ _safe_inv(ob.matrix_basis))
+
+
+def _apply(M, P):
+    return np.asarray(P, float) @ M[:3, :3].T + M[:3, 3]
+
+
+def location_values(ob, bone):
+    """Location channels (+ delta) as the drive matrix expects them."""
+    if bone:
+        return np.array(ob.pose.bones[bone].location)
+    return np.array(ob.location) + np.array(ob.delta_location)
+
+
+def sample_local(scene, ob, bone, start, end):
+    """Movement relative to the parent: per frame, the location values mapped with the
+    current frame's drive matrix (so the result sits where the target is now)."""
+    cur, sub = scene.frame_current, scene.frame_subframe
+    out = []
+    try:
+        for f in range(int(start), int(end) + 1):
+            scene.frame_set(f)
+            out.append(location_values(ob, bone))
+    finally:
+        scene.frame_set(cur, subframe=sub)
+    return _apply(drive_matrix(ob, bone), np.array(out))
+
+
 # ------------------------------------------------------------------ writing
 def world_to_local(ob, bone, P):
-    """World positions → values for the location channels (target without parent)."""
-    P = np.asarray(P, float)
+    """World positions (at the current frame) → values for the location channels."""
+    Q = _apply(np.linalg.inv(drive_matrix(ob, bone)), P)
     if bone:
-        Mi = np.array(ob.matrix_world.inverted())
-        H = P @ Mi[:3, :3].T + Mi[:3, 3]                      # armature space (bone head)
-        Bi = np.array(ob.data.bones[bone].matrix_local.inverted())
-        return H @ Bi[:3, :3].T + Bi[:3, 3]
-    return P - np.array(ob.delta_location)
+        return Q
+    return Q - np.array(ob.delta_location)
 
 
 def write_location(ob, bone, frames, P_world, clear=None):

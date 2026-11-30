@@ -99,6 +99,41 @@ def evaluate(cob):
     return core.timing(P, HL, HR, r, s.frame_start, s.frame_end, time_offsets(cob, t), s.retime_mode == "RIPPLE")
 
 
+def parent_matches(cob, ob, bone):
+    """The curve hangs from the same parent the target moves with."""
+    par, pbone = anim.parent_of(ob, bone)
+    if par is None or cob.parent != par:
+        return False
+    if pbone:
+        return cob.parent_type == "BONE" and cob.parent_bone == pbone
+    return cob.parent_type == "OBJECT"
+
+
+def attach_to_parent(cob, ob, bone):
+    """Parent the curve to the target's parent, keeping where it is now."""
+    par, pbone = anim.parent_of(ob, bone)
+    if par is None:
+        return False
+    mw = cob.matrix_world.copy()
+    cob.parent = par
+    if pbone:
+        cob.parent_type = "BONE"
+        cob.parent_bone = pbone
+    else:
+        cob.parent_type = "OBJECT"
+    cob.matrix_parent_inverse.identity()
+    cob.matrix_world = mw
+    cob.nkpath.space = "PARENT"
+    return True
+
+
+def detach_from_parent(cob):
+    mw = cob.matrix_world.copy()
+    cob.parent = None
+    cob.matrix_world = mw
+    cob.nkpath.space = "WORLD"
+
+
 def can_drive(cob):
     s = cob.nkpath
     ob = s.target
@@ -106,7 +141,24 @@ def can_drive(cob):
         return False
     if s.bone and (ob.type != "ARMATURE" or s.bone not in ob.pose.bones):
         return False
-    return not anim.has_parent(ob, s.bone)
+    if not anim.has_parent(ob, s.bone):
+        return s.space == "WORLD"
+    return s.space == "PARENT" and parent_matches(cob, ob, s.bone)
+
+
+_sig = {}
+
+
+def signature(cob):
+    """What the animation depends on, besides the parent's own motion."""
+    sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
+    parts = [np.array(cob.matrix_basis).tobytes(), np.array(cob.matrix_parent_inverse).tobytes(),
+             str((cob.parent.name if cob.parent else "", cob.parent_bone)).encode()]
+    if sp is not None:
+        n = len(sp.bezier_points)
+        for key, k in (("co", 3), ("handle_left", 3), ("handle_right", 3), ("radius", 1), ("tilt", 1)):
+            a = np.empty(n * k); sp.bezier_points.foreach_get(key, a); parts.append(a.tobytes())
+    return hash(b"|".join(parts))
 
 
 def sync(cob):
@@ -127,6 +179,7 @@ def sync(cob):
             lo = min(lo, s.written_start); hi = max(hi, s.written_end)
         anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
+        _sig[cob.name] = signature(cob)
     finally:
         _busy = False
     return True
@@ -204,10 +257,13 @@ def on_depsgraph_update(scene, depsgraph):
         if not s.live or not s.linked:
             continue
         if cob.data.name in changed_curves or cob.name in changed_objects:
+            # a curve that only moved with its parent (playback, posing the parent) is skipped
+            if _sig.get(cob.name) == signature(cob):
+                continue
             sync(cob)
 
 
-def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times):
+def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow=False):
     scene = context.scene
     name = f"Path {anim.label(ob, bone)}"
     cu = bpy.data.curves.new(name, "CURVE")
@@ -224,15 +280,18 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
     s.frame_start, s.frame_end = int(start), int(end)
     s.key_times = ",".join(str(int(t)) for t in key_times)
     s.linked = linked
+    if follow:
+        context.view_layer.update()
+        attach_to_parent(cob, ob, bone)
     if linked:
         s.rough_action = anim.backup_action(ob)
         sync(cob)
     return cob
 
 
-def create_default(context, ob, bone, start, end, p0):
+def create_default(context, ob, bone, start, end, p0, follow=False):
     """Alvo parado: uma curva padrão saindo da posição atual (para você moldar)."""
-    if anim.has_parent(ob, bone):
+    if anim.has_parent(ob, bone) and not follow:
         return None, False, 0
     size = 4.0
     if not bone and ob.type == "MESH":
@@ -242,17 +301,24 @@ def create_default(context, ob, bone, start, end, p0):
     if int(end) <= int(start):
         end = int(start) + 100
     cob = _make_curve_object(context, ob, bone, P, HL, HR, np.ones(3), start, end, True,
-                             [start, (start + end) // 2, end])
+                             [start, (start + end) // 2, end], follow=follow)
     return cob, True, 3
 
 
-def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0):
-    """Build the curve from the target's world motion. Returns (curve object, linked, n points)."""
+def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0, follow_parent=True):
+    """Build the curve from the target's motion. Returns (curve object, linked, n points).
+    With a parent and follow_parent, the curve is the motion relative to the parent and
+    hangs from it; otherwise it is the world motion (a trace when there is a parent)."""
     scene = context.scene
-    samples = anim.sample(scene, ob, bone, start, end)
+    follow = follow_parent and anim.has_parent(ob, bone)
+    if follow:
+        samples = anim.sample_local(scene, ob, bone, start, end)
+    else:
+        samples = anim.sample(scene, ob, bone, start, end)
     frames = np.arange(start, end + 1)
     if np.linalg.norm(samples.max(0) - samples.min(0)) < 1e-6:
-        return create_default(context, ob, bone, start, end, samples[0])
+        p0 = anim.world_pos(ob, bone)
+        return create_default(context, ob, bone, start, end, p0, follow)
     idx = None
     if control == "KEYS":
         ks = anim.key_frames(ob, bone, start, end)
@@ -272,7 +338,7 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
     idx = keep
     if len(idx) < 2:
         return None, False, 0
-    linked = not anim.has_parent(ob, bone)
+    linked = follow or not anim.has_parent(ob, bone)
     # timing: radius por vértice; se um trecho não fecha (rápido-lento-rápido extremo),
     # ganha um ponto intermediário da própria animação rough e o ajuste é refeito
     for _ in range(12):
@@ -294,5 +360,5 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
             break
         j = max(cands, key=lambda j: idx[j + 1] - idx[j])
         idx = sorted(set(idx + [(idx[j] + idx[j + 1]) // 2]))
-    cob = _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times)
+    cob = _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow)
     return cob, linked, len(P)
