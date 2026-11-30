@@ -14,7 +14,7 @@ renderiza no farm sem precisar do addon instalado nos workers.
 import bpy
 import numpy as np
 
-TREE_NAME = ".MoGraph Clones Output v7"     # o ponto esconde o grupo do menu Add
+TREE_NAME = ".MoGraph Clones Output v8"     # o ponto esconde o grupo do menu Add
 MOD_NAME = "MoGraph Output (automatic)"
 
 
@@ -43,6 +43,7 @@ def _build_tree():
     iface.new_socket("Source", in_out="INPUT", socket_type="NodeSocketObject")
     iface.new_socket("Output Points", in_out="INPUT", socket_type="NodeSocketBool")
     iface.new_socket("Keep Rest", in_out="INPUT", socket_type="NodeSocketBool")
+    s = iface.new_socket("Trail Frames", in_out="INPUT", socket_type="NodeSocketInt"); s.min_value = 0
     iface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     N, L = t.nodes, t.links
@@ -205,6 +206,30 @@ def _build_tree():
     jn = N.new("GeometryNodeJoinGeometry"); jn.location = (2100, 0)
     L.new(sw2.outputs[0], jn.inputs[0])
     L.new(sw.outputs[0], jn.inputs[0])
+    # rastros: uma curva por clone com as posições dos últimos frames (do bake, ou do histórico ao vivo)
+    H = math("MINIMUM", gi.outputs["Trail Frames"], f0, (1200, 1400))
+    tot = math("MULTIPLY", count, math("ADD", H, 1.0, (1350, 1450)), (1500, 1400))
+    tp = N.new("GeometryNodePoints"); tp.location = (1650, 1400)
+    L.new(tot, tp.inputs["Count"])
+    ti = N.new("GeometryNodeInputIndex"); ti.location = (1200, 1600)
+    clone = math("FLOORED_MODULO", ti.outputs[0], count, (1350, 1600))
+    k = math("FLOOR", math("DIVIDE", ti.outputs[0], math("MAXIMUM", count, 1.0, (1350, 1750)), (1500, 1700)), None,
+             (1650, 1700))
+    srcf = math("MAXIMUM", math("SUBTRACT", f0, k, (1800, 1700)), 0.0, (1950, 1700))
+    base = math("ADD", math("MULTIPLY", srcf, count, (2100, 1700)), clone, (2250, 1700))
+    tpos = sample("FLOAT_VECTOR", pos_attr.outputs["Position"], base, (2400, 1650))
+    tsp = N.new("GeometryNodeSetPosition"); tsp.location = (2400, 1400)
+    L.new(tp.outputs[0], tsp.inputs["Geometry"]); L.new(tpos, tsp.inputs["Position"])
+    age = math("DIVIDE", k, math("MAXIMUM", H, 1.0, (2400, 1850)), (2550, 1850))
+    tg = store(tsp.outputs[0], "FLOAT", "POINT", "trail_age", age, (2550, 1400))
+    tg = store(tg, "INT", "POINT", "clone_index", clone, (2700, 1400))
+    p2c = N.new("GeometryNodePointsToCurves"); p2c.location = (2850, 1400)
+    L.new(tg, p2c.inputs["Points"]); L.new(clone, p2c.inputs["Curve Group ID"])
+    L.new(math("MULTIPLY", k, -1.0, (2700, 1600)), p2c.inputs["Weight"])
+    on = math("GREATER_THAN", H, 0.5, (2850, 1600))
+    sw3 = N.new("GeometryNodeSwitch"); sw3.input_type = "GEOMETRY"; sw3.location = (3000, 1400)
+    L.new(on, sw3.inputs["Switch"]); L.new(p2c.outputs[0], sw3.inputs["True"])
+    L.new(sw3.outputs[0], jn.inputs[0])
     for lk in list(go.inputs[0].links):
         L.remove(lk)
     go.location = (2300, 0)
@@ -269,7 +294,10 @@ def set_inputs(ob, **values):
     tree = mod.node_group
     inputs = mod.properties.inputs  # API do Blender 5.x (não é mais IDProperty)
     for key, v in values.items():
-        sid = _socket_id(tree, key.replace("_", " ").title())
+        try:
+            sid = _socket_id(tree, key.replace("_", " ").title())
+        except KeyError:
+            continue                       # node tree de uma versão antiga (é atualizado no próximo cálculo)
         item = getattr(inputs, sid)
         if item.value != v:
             item.value = v

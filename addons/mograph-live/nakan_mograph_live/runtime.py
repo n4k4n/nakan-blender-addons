@@ -17,7 +17,7 @@ class _RT:
     __slots__ = ("pipeline", "names", "dirty", "source_dirty", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
                  "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names",
-                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra")
+                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra", "trail_buf")
 
     def __init__(self):
         self.pipeline = None
@@ -45,6 +45,7 @@ class _RT:
         self.pos_hist = {}            # frame → (ids, posições) para a velocidade
         self.last_vel = None
         self.spec_kinds = []
+        self.trail_buf = []               # rastro ao vivo: [(frame, ids, pos, rot, scl, cor)]
         self.static_extra = (None, {})   # (clones, atributos que não mudam por frame)
 
 
@@ -524,6 +525,9 @@ def effector_specs(ob, with_map=False):
             vol = FalloffSpec(shape="GEOMETRY", tex_key=vk, blend="MULTIPLY")
             falloffs = (falloffs + (vol,)) if falloffs else (FalloffSpec(shape="GEOMETRY", tex_key=vk),)
             kind = "PLAIN"
+        if e.strength_attr.strip():
+            sa = FalloffSpec(shape="ATTRIBUTE", attr=e.strength_attr.strip(), blend="MULTIPLY")
+            falloffs = (falloffs + (sa,)) if falloffs else (FalloffSpec(shape="ATTRIBUTE", attr=e.strength_attr.strip()),)
         if e.kind == "SHADER":
             tex = texture_key(e.image, e.target)
             if e.target is not None:
@@ -959,13 +963,32 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
         me = s.live_mesh = output.new_data_mesh(f"NMG_{ob.name}_live")
     n = len(pos)
     col = r.pipeline.last_color if r.pipeline is not None else None
-    output.write_frames(me, pos[None], rot[None], scl[None], piece_index(ob), None if col is None else col[None],
-                        passthrough(r))
+    H = int(s.trail_frames)
+    if H > 0:
+        # rastro ao vivo: os últimos H frames seguidos ficam na malha (frames antigos antes do atual)
+        ids = np.asarray(getattr(r.pipeline.clones, "ids", np.arange(n)))
+        c3 = np.ones((n, 3)) if col is None else col
+        buf = [b for b in r.trail_buf if b[0] < frame and len(b[1]) == n and np.array_equal(b[1], ids)]
+        if buf and buf[-1][0] != frame - 1:
+            buf = []
+        buf = buf[-H:] + [(frame, ids, pos, rot, scl, c3)]
+        r.trail_buf = buf
+        F = len(buf)
+        output.write_frames(me, np.stack([b[2] for b in buf]), np.stack([b[3] for b in buf]),
+                            np.stack([b[4] for b in buf]), piece_index(ob), np.stack([b[5] for b in buf]),
+                            passthrough(r))
+        fstart, fcount = frame - (F - 1), F
+    else:
+        r.trail_buf = []
+        output.write_frames(me, pos[None], rot[None], scl[None], piece_index(ob),
+                            None if col is None else col[None], passthrough(r))
+        fstart, fcount = frame, 1
     if ob.data != me:
         ob.data = me
     src = s.source_object if s.source_type in {"OBJECT", "POINTS", "TEXT"} else None
     marked = bool(getattr(r.pipeline.clones, "marked", False)) if r.pipeline is not None else False
-    output.set_inputs(ob, count=n, frame_start=0, frame_count=1, source=src, keep_rest=marked)
+    output.set_inputs(ob, count=n, frame_start=fstart, frame_count=fcount, source=src, keep_rest=marked,
+                      trail_frames=H)
     r.dirty = False
     r.stats["write_seconds"] = time.perf_counter() - t0
     return r.stats["write_seconds"]
@@ -974,10 +997,12 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
 def show_bake(ob):
     s = ob.nakan_mograph
     if s.is_baked and s.bake_mesh is not None:
+        output.ensure_tree(ob)
         if ob.data != s.bake_mesh:
             ob.data = s.bake_mesh
         n = len(s.bake_mesh.vertices) // max(s.baked_count, 1)
-        output.set_inputs(ob, count=n, frame_start=s.baked_start, frame_count=s.baked_count)
+        output.set_inputs(ob, count=n, frame_start=s.baked_start, frame_count=s.baked_count,
+                          trail_frames=int(s.trail_frames))
 
 
 # ------------------------------------------------------------------ handlers

@@ -196,6 +196,8 @@ def draw_effector(layout, e):
     c.prop(e, "strength")
     c.label(text=f"In Geometry Nodes: {runtime.weight_attr_name(e.name)}"
                  + (" · progress" if e.kind == "INHERIT" else ""), icon="NODETREE")
+    if e.kind != "GROUP":
+        c.prop(e, "strength_attr", text="", icon="NODETREE", placeholder="Strength from attribute (optional)")
     if e.kind in {"DELAY", "SPRING"}:
         if e.kind == "DELAY":
             c.prop(e, "delay")
@@ -273,6 +275,7 @@ def draw_effector(layout, e):
             row = c.row(align=True)
             row.prop(e, "spline_start"); row.prop(e, "spline_end")
         c.prop(e, "spline_offset")
+        c.label(text="Per clone: a 'spline_offset' attribute in your GN adds to it", icon="INFO")
         row = c.row(align=True)
         row.prop(e, "spline_align")
         sub = row.row(align=True); sub.active = e.spline_align
@@ -593,6 +596,7 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         row.prop(s, "output_points", text="Points Only")
         layout.operator("nakan_mograph.add_reader", icon="GEOMETRY_NODES")
         layout.operator("nakan_mograph.add_tracer", icon="CURVE_BEZCURVE")
+        layout.prop(s, "trail_frames", icon="CON_FOLLOWPATH")
         col = layout.column(align=True)
         col.label(text="Or in Geometry Nodes: Shift+A > MoGraph > Read Clones / Clone Info", icon="INFO")
         col.label(text="Per clone: color, clone_index, clone_id, piece_index, rest_position,")

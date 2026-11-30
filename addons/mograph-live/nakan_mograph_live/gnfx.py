@@ -56,13 +56,23 @@ def helper_for(out_ob, ei, tree):
     return ob, mod
 
 
+_sent = {}    # (malha, atributo) → crc do que já está lá: não reescreve o que não mudou
+
+
 def _set_attr(me, name, dtype, key, data):
+    import zlib
     a = me.attributes
     if name in a and (a[name].data_type != dtype or a[name].domain != "POINT"):
         a.remove(a[name])
+    data = np.ascontiguousarray(data)
+    sk = (me.session_uid, name)
+    crc = (zlib.crc32(data.view(np.uint8)), data.shape)
     if name not in a:
         a.new(name, dtype, "POINT")
-    a[name].data.foreach_set(key, np.ascontiguousarray(data).ravel())
+    elif _sent.get(sk) == crc:
+        return
+    a[name].data.foreach_set(key, data.ravel())
+    _sent[sk] = crc
 
 
 def _get_attr(geo, name, k, key, dtype=np.float32):
@@ -94,6 +104,8 @@ def run(out_ob, ei, tree, pos, rot, scl, col, w, rest, attrs, ids):
     if len(me.vertices) != n or len(me.polygons) or len(me.edges):
         me.clear_geometry()
         me.vertices.add(n)
+        for k in [k for k in _sent if k[0] == me.session_uid]:
+            del _sent[k]
     me.vertices.foreach_set("co", np.asarray(pos, np.float32).ravel())
     _set_attr(me, "rotation", "QUATERNION", "value", np.asarray(rot, np.float32))
     _set_attr(me, "scale", "FLOAT_VECTOR", "vector", np.asarray(scl, np.float32))

@@ -96,7 +96,25 @@ def _look_quat(d, axis):
     return q / np.linalg.norm(q, axis=1, keepdims=True)
 
 
+_rand_cache = {}
+
+
+def _random9(seed, n, salt=31):
+    """Valores aleatórios por clone (fixos por seed): guardados, não sorteados a cada frame."""
+    key = (int(seed), n, salt)
+    r = _rand_cache.get(key)
+    if r is None:
+        if len(_rand_cache) > 16:
+            _rand_cache.clear()
+        r = _rand_cache[key] = np.random.default_rng([int(seed) & 0xFFFFFFFF, salt]).random((n, 9)) * 2 - 1
+    return r
+
+
 def _apply_values(pos, rot, scl, w, vals_p, vals_r, vals_s, uniform):
+    from . import fast
+    res = fast.apply_values(pos, rot, scl, w, vals_p, vals_r, vals_s, uniform)
+    if res is not None:
+        return res
     pos = pos + vals_p * w[:, None]
     e = vals_r * w[:, None]
     if np.any(e):
@@ -124,17 +142,19 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
     w = (combine(wp, list(e.falloffs), ctx) if w is None else w) * e.strength
     P = np.asarray(e.position, float); R = np.asarray(e.rotation, float); S = np.asarray(e.scale, float)
     if e.kind == "PLAIN":
-        vp = np.broadcast_to(P, (n, 3)); vr = np.broadcast_to(R, (n, 3)); vs = np.broadcast_to(S, (n, 3))
-        pos, rot, scl = _apply_values(pos, rot, scl, w, vp, vr, vs, e.uniform_scale)
+        pos, rot, scl = _apply_values(pos, rot, scl, w, P[None], R[None], S[None], e.uniform_scale)
     elif e.kind == "RANDOM":
-        rng = np.random.default_rng([int(e.seed) & 0xFFFFFFFF, 31])
-        r = rng.random((n, 9)) * 2 - 1
+        r = _random9(e.seed, n)
         vs = 1.0 + r[:, 6:9] * (S - 1.0)
         if e.uniform_scale:
             vs = np.repeat(vs[:, :1], 3, 1)
         pos, rot, scl = _apply_values(pos, rot, scl, w, r[:, 0:3] * P, r[:, 3:6] * R, vs, e.uniform_scale)
     elif e.kind == "NOISE":
-        ch = np.stack([noise3(rest_pos, e.noise_scale, e.seed + k, e.time) for k in range(7)], 1) * 1.6
+        from . import fast
+        ch = fast.noise_multi(rest_pos, e.noise_scale, [e.seed + k for k in range(7)], e.time)
+        if ch is None:
+            ch = np.stack([noise3(rest_pos, e.noise_scale, e.seed + k, e.time) for k in range(7)], 1)
+        ch = ch * 1.6
         ch = np.clip(ch, -1, 1)
         vs = 1.0 + ch[:, 6:7] * (S - 1.0)
         pos, rot, scl = _apply_values(pos, rot, scl, w, ch[:, 0:3] * P, ch[:, 3:6] * R, vs, True)
@@ -181,6 +201,9 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
                 else:
                     u = np.linspace(0.0, 1.0, n) if n > 1 else np.zeros(n)
                 t = e.spline_start + u * (e.spline_end - e.spline_start) + e.spline_offset
+            so = (ctx or {}).get("attrs", {}).get("spline_offset")
+            if so is not None and len(so) == n and np.asarray(so).ndim == 1:
+                t = t + np.asarray(so, dtype=np.float64)          # deslocamento por clone vindo do GN
             ww = np.clip(w, 0.0, 1.0)
             if e.affect_pos:
                 pos = pos + (pl.point(t) - pos) * ww[:, None]
@@ -198,8 +221,7 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
                 u = np.linspace(0.0, 1.0, n) if n > 1 else np.zeros(n)
                 lvl = np.interp(u, np.linspace(0.0, 1.0, len(v)), v)
             w = w * lvl
-            vp = np.broadcast_to(P, (n, 3)); vr = np.broadcast_to(R, (n, 3)); vs = np.broadcast_to(S, (n, 3))
-            pos, rot, scl = _apply_values(pos, rot, scl, w, vp, vr, vs, e.uniform_scale)
+            pos, rot, scl = _apply_values(pos, rot, scl, w, P[None], R[None], S[None], e.uniform_scale)
     elif e.kind == "TARGET" and e.target is not None:
         d = np.asarray(e.target, float)[None, :] - pos
         q = _look_quat(d, e.target_axis)

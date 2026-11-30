@@ -32,6 +32,14 @@ def _source_changed(self, context):
         runtime.mark_dirty(ob)
 
 
+def _trail_changed(self, context):
+    from . import output, runtime
+    ob = self.id_data
+    if isinstance(ob, bpy.types.Object) and ob.nakan_mograph.is_output:
+        output.set_inputs(ob, trail_frames=int(ob.nakan_mograph.trail_frames))
+        runtime.mark_dirty(ob, user_edit=False)
+
+
 def _output_changed(self, context):
     from . import output
     ob = self.id_data
@@ -340,6 +348,9 @@ class NMG_Effector(PropertyGroup):
     # Volume
     volume_edge: FloatProperty(name="Edge", default=0.1, min=0.0001, soft_max=2.0, subtype="DISTANCE", update=_changed,
                                description="Soft edge outside the mesh: the weight falls to 0 at this distance")
+    strength_attr: StringProperty(name="Strength Attribute", default="", update=_changed,
+                                  description="A float attribute (0–1) from your Geometry Nodes that multiplies this "
+                                              "effector on each clone. Empty = off")
     # Group
     group_size: IntProperty(name="Effectors", default=2, min=1, soft_max=10, update=_changed,
                             description="How many effectors right below this one it controls")
@@ -534,6 +545,9 @@ class NMG_ObjectSettings(PropertyGroup):
     output_points: BoolProperty(name="Output Points Only", default=False, update=_output_changed,
                                 description="Instead of instances, the MoGraph object outputs points with the rotation, scale and piece_index"
                                             " attributes, for another Geometry Nodes tree to instance")
+    trail_frames: IntProperty(name="Trail Frames", default=0, min=0, soft_max=60, max=500, update=_trail_changed,
+                              description="Adds one curve per clone through its last positions (a motion trail). "
+                                          "Read them in Geometry Nodes with Read Clones > Trails. 0 = off")
     source_object: PointerProperty(type=bpy.types.Object, name="Original Object")
     source_collection: PointerProperty(type=bpy.types.Collection, name="Original Collection")
     pieces_collection: PointerProperty(type=bpy.types.Collection, name="Pieces")

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 — Faster stack, native GN nodes, trails
+### Performance
+- Plain, Random, Noise, Step, Formula, Time, Shader and Sound apply in one compiled pass (no temporary
+  arrays): about 3× faster per effector, Noise about 20× faster than before 1.0.
+- Random values are kept per seed instead of drawn every frame.
+- The Geometry Nodes effector only resends the data that changed.
+- Per-clone data that doesn't change (rest position, ID) isn't rewritten every frame.
+### Geometry Nodes
+- **MoGraph Field** node: the weight of a Sphere, Box, Cylinder, Cone, Linear or Radial falloff placed by
+  an Empty, for any geometry, with the same math as the add-on (same Empty = same result).
+- **MoGraph Effector** node: Plain, Random, Noise or Step on the instances of your own tree, weighted by a
+  field. Runs natively in Geometry Nodes.
+- **Trails**: Trail Frames (Output and Utilities) adds one curve per clone through its last positions,
+  live and from the bake. Read Clones has a new Trails output; `trail_age` goes from 0 (now) to 1 (oldest).
+- **Strength Attribute** on every effector: a 0–1 attribute from your GN multiplies it per clone.
+- Spline effector: a `spline_offset` attribute adds a per-clone offset along the curve.
+
 ## 1.1.0 — New effectors and fields, clone data in Geometry Nodes
 ### Effectors
 - **Spline**: moves the clones onto a curve, in ID order (Start/End) or to the nearest point, with Offset to

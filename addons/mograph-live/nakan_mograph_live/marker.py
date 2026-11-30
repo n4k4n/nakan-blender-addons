@@ -148,10 +148,24 @@ def upgrade_existing():
 
 
 
+def _reader_upgrade(t):
+    if not any(it.item_type == "SOCKET" and it.in_out == "OUTPUT" and it.name == "Trails" for it in t.interface.items_tree):
+        t.interface.new_socket("Trails", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    sep = next((n for n in t.nodes if n.bl_idname == "GeometryNodeSeparateComponents"), None)
+    go = next((n for n in t.nodes if n.bl_idname == "NodeGroupOutput"), None)
+    if sep is not None and go is not None and "Trails" in go.inputs:
+        t.links.new(sep.outputs["Curve"], go.inputs["Trails"])
+    t["nmg_v"] = 2
+
+
 def get_reader():
     """Node group que traz o resultado de um objeto MoGraph para qualquer GN."""
     t = bpy.data.node_groups.get(READER)
+    if t is not None and t.bl_idname == "GeometryNodeTree" and t.get("nmg_v", 0) >= 2:
+        return t
     if t is not None and t.bl_idname == "GeometryNodeTree":
+        # versão antiga: refaz por dentro mantendo o mesmo grupo (as ligações dos usuários continuam)
+        _reader_upgrade(t)
         return t
     t = bpy.data.node_groups.new(READER, "GeometryNodeTree")
     t.description = ("The result of a Nakan MoGraph object: instances (with color, clone_index, piece_index, Geometry "
@@ -161,6 +175,9 @@ def get_reader():
     s.description = "The _MoGraph object to read"
     io.new_socket("Instances", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     io.new_socket("Points", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    s = io.new_socket("Trails", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    s.description = ("One curve per clone through its last positions (set Trail Frames in the MoGraph panel). "
+                     "Point attribute trail_age: 0 = now, 1 = oldest")
     N, L = t.nodes, t.links
     gi = N.new("NodeGroupInput"); gi.location = (-800, 0)
     go = N.new("NodeGroupOutput"); go.location = (700, 0)
@@ -194,6 +211,8 @@ def get_reader():
     rm.inputs["Name"].default_value = "nmg_*"
     L.new(i2p.outputs[0], rm.inputs["Geometry"])
     L.new(rm.outputs[0], go.inputs["Points"])
+    L.new(sep.outputs["Curve"], go.inputs["Trails"])
+    t["nmg_v"] = 2
     return t
 
 
@@ -585,12 +604,17 @@ _NODE_KINDS = (
     ("INFO", "Clone Info", "Position, rotation, scale, velocity, Inheritance progress, color, effector weights… of "
                            "each clone, as fields (by index)", "INFO"),
     ("NEAREST", "Nearest Clone", "The same data from the clone nearest to each point of any geometry", "SNAP_ON"),
+    ("FIELD", "Field", "Weight of a falloff shape (Sphere, Box, Linear, Radial…) placed by an Empty, for any geometry",
+     "MOD_WARP"),
+    ("EFFECTOR", "Effector", "Plain, Random, Noise or Step on the instances of this tree, weighted by a field",
+     "FORCE_FORCE"),
 )
 
 
 def _group_for(kind):
+    from . import gn_nodes
     return {"MARK": get_group, "READ": get_reader, "TRACER": get_tracer, "INFO": get_info,
-            "NEAREST": get_nearest}[kind]()
+            "NEAREST": get_nearest, "FIELD": gn_nodes.get_field, "EFFECTOR": gn_nodes.get_effector}[kind]()
 
 
 class NMG_OT_add_group_node(bpy.types.Operator):
