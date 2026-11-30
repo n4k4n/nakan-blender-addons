@@ -1,0 +1,193 @@
+"""Animation side: sampling the target's world motion and writing location keys."""
+import bpy
+import numpy as np
+from bpy_extras import anim_utils
+
+INTERP_LINEAR = 1
+
+
+# ------------------------------------------------------------------ target
+def target_from_context(context):
+    """(object, bone name or "") for the active object / active pose bone."""
+    ob = context.active_object
+    if ob is None:
+        return None, ""
+    if ob.type == "ARMATURE" and context.mode == "POSE" and context.active_pose_bone is not None:
+        return ob, context.active_pose_bone.name
+    return ob, ""
+
+
+def has_parent(ob, bone):
+    if bone:
+        pb = ob.pose.bones.get(bone)
+        return pb is None or pb.parent is not None
+    return ob.parent is not None
+
+
+def label(ob, bone):
+    return f"{ob.name} › {bone}" if bone else ob.name
+
+
+def world_pos(ob, bone):
+    if bone:
+        pb = ob.pose.bones[bone]
+        return np.array(ob.matrix_world @ pb.matrix.translation)
+    return np.array(ob.matrix_world.translation)
+
+
+def sample(scene, ob, bone, start, end):
+    """World position per frame (start..end)."""
+    cur, sub = scene.frame_current, scene.frame_subframe
+    out = []
+    try:
+        for f in range(int(start), int(end) + 1):
+            scene.frame_set(f)
+            out.append(world_pos(ob, bone))
+    finally:
+        scene.frame_set(cur, subframe=sub)
+    return np.array(out)
+
+
+# ------------------------------------------------------------------ action access (Blender 4.4+ slotted actions)
+def loc_path(bone):
+    return f'pose.bones["{bone}"].location' if bone else "location"
+
+
+def channelbag(ob, create=False):
+    ad = ob.animation_data
+    if ad is None:
+        if not create:
+            return None
+        ad = ob.animation_data_create()
+    act = ad.action
+    if act is None:
+        if not create:
+            return None
+        act = bpy.data.actions.new(f"{ob.name}Action")
+        ad.action = act
+    slot = ad.action_slot
+    if slot is None:
+        if not create:
+            return None
+        slot = act.slots.new(ob.id_type, ob.name)
+        ad.action_slot = slot
+    if create:
+        return anim_utils.action_ensure_channelbag_for_slot(act, slot)
+    return anim_utils.action_get_channelbag_for_slot(act, slot)
+
+
+def location_fcurves(ob, bone, create=False):
+    cb = channelbag(ob, create)
+    if cb is None:
+        return [None, None, None]
+    path = loc_path(bone)
+    out = []
+    for i in range(3):
+        fc = cb.fcurves.find(path, index=i)
+        if fc is None and create:
+            fc = cb.fcurves.new(path, index=i, group_name=bone or "Object Transforms")
+        out.append(fc)
+    return out
+
+
+def key_frames(ob, bone, start, end):
+    """Frames with location keys inside the range (the rough poses)."""
+    frames = set()
+    for fc in location_fcurves(ob, bone):
+        if fc is None:
+            continue
+        co = np.empty(len(fc.keyframe_points) * 2)
+        fc.keyframe_points.foreach_get("co", co)
+        for x in co[0::2]:
+            f = int(round(x))
+            if start <= f <= end:
+                frames.add(f)
+    return sorted(frames)
+
+
+def action_frame_range(ob, bone):
+    ks = []
+    for fc in location_fcurves(ob, bone):
+        if fc is not None and len(fc.keyframe_points):
+            co = np.empty(len(fc.keyframe_points) * 2)
+            fc.keyframe_points.foreach_get("co", co)
+            ks.extend(co[0::2])
+    if not ks:
+        return None
+    return int(np.floor(min(ks))), int(np.ceil(max(ks)))
+
+
+# ------------------------------------------------------------------ writing
+def world_to_local(ob, bone, P):
+    """World positions → values for the location channels (target without parent)."""
+    P = np.asarray(P, float)
+    if bone:
+        Mi = np.array(ob.matrix_world.inverted())
+        H = P @ Mi[:3, :3].T + Mi[:3, 3]                      # armature space (bone head)
+        Bi = np.array(ob.data.bones[bone].matrix_local.inverted())
+        return H @ Bi[:3, :3].T + Bi[:3, 3]
+    return P - np.array(ob.delta_location)
+
+
+def write_location(ob, bone, frames, P_world, clear=None):
+    """Replace the location keys inside the frame range (and `clear`) with one key per frame."""
+    vals = world_to_local(ob, bone, P_world)
+    frames = np.asarray(frames, float)
+    f0, f1 = frames.min(), frames.max()
+    if clear is not None:
+        f0, f1 = min(f0, clear[0]), max(f1, clear[1])
+    for i, fc in enumerate(location_fcurves(ob, bone, create=True)):
+        kp = fc.keyframe_points
+        n = len(kp)
+        co = np.empty(n * 2); kp.foreach_get("co", co); co = co.reshape(-1, 2)
+        it = np.empty(n, np.int32); kp.foreach_get("interpolation", it)
+        keep = (co[:, 0] < f0 - 0.5) | (co[:, 0] > f1 + 0.5)
+        new_co = np.c_[frames, vals[:, i]]
+        all_co = np.r_[co[keep], new_co]
+        all_it = np.r_[it[keep], np.full(len(new_co), INTERP_LINEAR, np.int32)]
+        o = np.argsort(all_co[:, 0], kind="stable")
+        all_co, all_it = all_co[o], all_it[o]
+        kp.clear()
+        kp.add(len(all_co))
+        kp.foreach_set("co", all_co.ravel())
+        kp.foreach_set("interpolation", all_it)
+        hl = all_co.copy(); hr = all_co.copy()
+        kp.foreach_set("handle_left", hl.ravel()); kp.foreach_set("handle_right", hr.ravel())
+        fc.update()
+
+
+def backup_action(ob):
+    ad = ob.animation_data
+    if ad is None or ad.action is None:
+        return None
+    cp = ad.action.copy()
+    cp.name = f"{ad.action.name} (rough)"
+    cp.use_fake_user = True
+    return cp
+
+
+def restore_location(ob, bone, backup):
+    """Put the rough location keys back from the backup action."""
+    ad = ob.animation_data
+    if backup is None or ad is None or ad.action is None or ad.action_slot is None:
+        return False
+    slot = backup.slots.get(ad.action_slot.identifier)
+    if slot is None:
+        return False
+    src = anim_utils.action_get_channelbag_for_slot(backup, slot)
+    path = loc_path(bone)
+    dst = location_fcurves(ob, bone, create=True)
+    for i in range(3):
+        s = src.fcurves.find(path, index=i) if src is not None else None
+        d = dst[i]
+        d.keyframe_points.clear()
+        if s is None or not len(s.keyframe_points):
+            continue
+        n = len(s.keyframe_points)
+        d.keyframe_points.add(n)
+        for key in ("co", "handle_left", "handle_right"):
+            a = np.empty(n * 2); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
+        for key in ("interpolation", "handle_left_type", "handle_right_type", "easing"):
+            a = np.empty(n, np.int32); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
+        d.update()
+    return True

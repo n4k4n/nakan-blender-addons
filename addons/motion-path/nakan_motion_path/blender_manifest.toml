@@ -1,0 +1,18 @@
+schema_version = "1.0.0"
+
+id = "nakan_motion_path"
+version = "1.2.0"
+name = "Nakan Motion Path"
+tagline = "Editable motion path as a curve, with easing by point radius"
+maintainer = "Nakan Art"
+type = "add-on"
+website = "https://nakan.me"
+
+tags = ["Animation", "Rigging"]
+
+blender_version_min = "4.4.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "*.zip", "/tests/"]
