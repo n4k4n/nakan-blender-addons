@@ -215,7 +215,9 @@ def draw_effector(layout, e):
             c.label(text="Weight 0 = still; 1 = full Distance (sweep)", icon="INFO")
         return
     c.prop(e, "strength")
-    c.label(text=f"In Geometry Nodes: {runtime.weight_attr_name(e.name)}"
+    _effs = list(e.id_data.nakan_mograph.effectors)
+    _wn = runtime.weight_attr_names(_effs)[_effs.index(e)] if e in _effs else runtime.weight_attr_name(e.name)
+    c.label(text=f"In Geometry Nodes: {_wn}"
                  + (" · progress" if e.kind == "INHERIT" else ""), icon="NODETREE")
     if e.kind != "GROUP":
         c.prop(e, "strength_attr", text="", icon="NODETREE", placeholder="Strength from attribute (optional)")

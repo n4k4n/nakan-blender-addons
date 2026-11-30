@@ -17,7 +17,7 @@ class _RT:
     __slots__ = ("pipeline", "names", "dirty", "source_dirty", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
                  "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names",
-                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra", "trail_buf")
+                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra", "trail_buf", "mw")
 
     def __init__(self):
         self.pipeline = None
@@ -47,6 +47,7 @@ class _RT:
         self.spec_kinds = []
         self.trail_buf = []               # rastro ao vivo: [(frame, ids, pos, rot, scl, cor)]
         self.static_extra = (None, {})   # (clones, atributos que não mudam por frame)
+        self.mw = None                    # matriz do objeto MoGraph no último cálculo (moveu → refaz)
 
 
 _state = {}
@@ -733,7 +734,8 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
         if e.kind == "PUSH_APART" and e.constraint != "NONE":
             projectors[si_] = _projector(ob, r, dg, e, slot=ei + 1)
     r.spec_map = smap
-    r.weight_names = [weight_attr_name(s.effectors[ei].name) for ei in smap]
+    _wn = weight_attr_names(s.effectors)
+    r.weight_names = [_wn[ei] for ei in smap]
     r.spec_kinds = [s.effectors[ei].kind for ei in smap]
     frame = bpy.context.scene.frame_current
     start = frame_start_for(ob)
@@ -832,6 +834,17 @@ def preroll(ob, r, start, frame, full=False):
 def weight_attr_name(name):
     import re as _re
     return "w_" + (_re.sub(r"\W+", "_", name.strip().lower()).strip("_") or "effector")
+
+
+def weight_attr_names(effectors):
+    """Nome do atributo de peso de cada effector, sem repetir (dois 'Plain' = w_plain e w_plain_2)."""
+    out, seen = [], {}
+    for e in effectors:
+        b = weight_attr_name(e.name)
+        k = seen.get(b, 0) + 1
+        seen[b] = k
+        out.append(b if k == 1 else f"{b}_{k}")
+    return out
 
 
 def piece_boxes(coll):
@@ -946,6 +959,7 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
     """Avalia e escreve na malha live. Retorna o tempo total em segundos."""
     t0 = time.perf_counter()
     s = ob.nakan_mograph
+    rt(ob).mw = tuple(round(v, 7) for row in ob.matrix_world for v in row)
     r = rt(ob)
     output.ensure_tree(ob)
     if s.get("nmg_v", 0) < 4:
@@ -1076,22 +1090,31 @@ def on_depsgraph_update(scene, depsgraph):
     if not outs:
         return
     changed = set()
+    moved = set()
     for u in depsgraph.updates:
         idd = u.id
         if isinstance(idd, bpy.types.NodeTree):
             gnfx.bump(idd.original.name if idd.original else idd.name)
         elif isinstance(idd, bpy.types.Object) and (u.is_updated_transform or u.is_updated_geometry):
             changed.add(idd.original.name)
+            if u.is_updated_transform:
+                moved.add(idd.original.name)
     if not changed:
         return
     any_dirty = False
     for ob in outs:
-        if ob.name in changed:
-            continue
         r = rt(ob)
+        # o próprio MoGraph aparece quando é recalculado (ou quando a fonte muda, por depender dela):
+        # isso não conta; mas se ele foi MOVIDO, os falloffs/alvos (no mundo) ficam em outro lugar
+        self_moved = False
+        if ob.name in moved:
+            mw = tuple(round(v, 7) for row in ob.matrix_world for v in row)
+            if r.mw is not None and mw != r.mw:
+                self_moved = True
+            r.mw = mw
         s = ob.nakan_mograph
         src = s.source_object.name if s.source_type in {"OBJECT", "POINTS", "TEXT"} and s.source_object else None
-        hit = False
+        hit = self_moved
         if (src and src in changed) or changed.intersection(r.names):
             r.source_dirty = True
             hit = True

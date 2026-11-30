@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 — Fixes
+- Editing the source (its Geometry Nodes, a text, the mesh) updates the clones live again. The MoGraph
+  depends on its source, so the update was being mistaken for the MoGraph's own refresh and skipped.
+- Moving the MoGraph object updates the result (falloffs and targets stay where they are in the scene).
+- Push Apart no longer fails when an effector above it scales clones to 0 (e.g. pop-in with Plain Scale 0).
+- Two effectors with the same name get different weight attributes (w_plain and w_plain_2).
+
 ## 1.3.0 — Display modes, weight brush, MoSpline, ReEffector
 - **Viewport Display** (Output and Utilities): Full, Box (a box the size of each piece) or Points (one dot per
   clone), and Show % to display only part of the clones. Only in the viewport: the render is always full, and

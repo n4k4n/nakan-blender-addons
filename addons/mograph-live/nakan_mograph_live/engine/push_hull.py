@@ -95,7 +95,12 @@ class Hulls:
         iv = np.minimum(np.arange(V)[None, :], cnt_v[:, None] - 1) + self.off[piece_index][:, None]
         jf = np.minimum(np.arange(F)[None, :], cnt_f[:, None] - 1) + self.noff[piece_index][:, None]
         W = np.einsum("nij,nvj->nvi", mats, self.pts[iv])
-        inv_t = np.linalg.inv(mats).transpose(0, 2, 1)
+        # normais: cofator (= inversa transposta × det), que existe mesmo com escala 0
+        # (clone com Scale 0 num effector antes do Push Apart); o sinal do det mantém a orientação
+        c0, c1, c2 = mats[:, :, 0], mats[:, :, 1], mats[:, :, 2]
+        cof = np.stack([np.cross(c1, c2), np.cross(c2, c0), np.cross(c0, c1)], axis=2)
+        det = np.einsum("ni,ni->n", c0, cof[:, :, 0])
+        inv_t = cof * np.where(det < 0, -1.0, 1.0)[:, None, None]
         Nw = np.einsum("nij,nfj->nfi", inv_t, self.nrm[jf])
         Nw /= np.maximum(np.linalg.norm(Nw, axis=2, keepdims=True), 1e-12)
         self.last_counts = (cnt_v.astype(np.int64), cnt_f.astype(np.int64))
