@@ -7,6 +7,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 ## Features
 
 - **Curve from movement.** Samples the world position of the active object or pose bone and fits a smooth Bezier curve through your rough poses: one point per location key, or automatic points where the motion bends.
+- **Smooth Path.** Rough poses make a wobbly path. Smooth Path rounds it off: points move toward their neighbours (without shrinking the path) and the handles get round, while every point keeps its frame and your time shifts stay. In Edit Mode it smooths only the selected points. It's also an option when you create the path.
 - **The curve drives the animation.** Moving points and handles in Edit Mode rewrites its location keys live. You can move the whole curve too.
 - **Easing by radius.** Alt+S on a point: a bigger radius slows the object down near that point and speeds up the rest, so the total duration stays the same. **Even Speed** puts every radius back to 1.
 - **Shift points in time.** Ctrl+T drags points earlier or later on the timeline (Ctrl snaps to whole frames, or type a number). In **Ripple** mode the points after it move too; in **Local** mode only that point moves. Bumping into a neighbor pushes it.
@@ -24,13 +25,13 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 1. Animate the object (or pose bone) roughly with a few location keys: where it should be, more or less, on each frame.
 2. Select it (for a bone, select it in Pose Mode) and open the **Motion Path** tab in the sidebar (N).
 3. Click **Create Motion Path**. Choose the frame range and whether points come from your keys or are placed automatically. If it has a parent, the curve is parented to it too, so the path travels with the parent.
-4. Select the new curve and press Tab. Move points and handles: the animation updates.
-5. Select a point and press **Alt+S** to scale its radius. Bigger = slower around that point.
-6. Press **Ctrl+T** on a point to shift it in time: drag left or right, or type a number (Ctrl+T, 10, Enter = 10 frames later). Press **O** for proportional editing and use the mouse wheel for its size.
-7. Add points with Subdivide or Extrude: the rest of the timing stays the same.
-8. In **Timing**, use **Even Speed** for constant speed and **Match Pose Timing** to go back to your pose frames. **Clear Time Shifts** (in **Time Shift**) clears Ctrl+T, and **Restore Keys** puts your original keys back.
-
-9. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. Tweak both in the operator panel at the bottom left to see the key count change. The curve stays as a reference; **Link to Target** makes it drive the animation again.
+4. Rough poses? In **Shape**, press **Smooth Path** and adjust Strength and Passes in the operator panel at the bottom left. In Edit Mode, only the selected points are smoothed.
+5. Select the new curve and press Tab. Move points and handles: the animation updates.
+6. Select a point and press **Alt+S** to scale its radius. Bigger = slower around that point.
+7. Press **Ctrl+T** on a point to shift it in time: drag left or right, or type a number (Ctrl+T, 10, Enter = 10 frames later). Press **O** for proportional editing and use the mouse wheel for its size.
+8. Add points with Subdivide or Extrude: the rest of the timing stays the same.
+9. In **Timing**, use **Even Speed** for constant speed and **Match Pose Timing** to go back to your pose frames. **Clear Time Shifts** (in **Time Shift**) clears Ctrl+T, and **Restore Keys** puts your original keys back.
+10. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. Tweak both in the operator panel at the bottom left to see the key count change. The curve stays as a reference; **Link to Target** makes it drive the animation again.
 
 ### Starting from a curve you drew
 

@@ -449,3 +449,25 @@ def smart_bake(V, tol, merge=0, max_iter=400, forced_corners=()):
             return result
         merged = new
     return result
+
+
+# ------------------------------------------------------------------ smoothing the path
+def fair_points(P, strength=0.5, iterations=4, movable=None):
+    """Pull each point toward the middle of its neighbours (Taubin smoothing: a shrink step
+    and an inflate step, so the path gets rounder without shrinking). Ends never move."""
+    P = np.array(P, float)
+    K = len(P)
+    if K < 3 or strength <= 0 or iterations <= 0:
+        return P
+    mov = np.zeros(K, bool)
+    mov[1:-1] = True
+    if movable is not None:
+        mov &= np.asarray(movable, bool)
+    lam = 0.6 * min(strength, 1.0)
+    mu = -(lam + 0.03)
+    for _ in range(int(iterations)):
+        for w in (lam, mu):
+            L = np.zeros_like(P)
+            L[1:-1] = 0.5 * (P[:-2] + P[2:]) - P[1:-1]
+            P = P + w * L * mov[:, None]
+    return P

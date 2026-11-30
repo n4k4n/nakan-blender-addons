@@ -417,3 +417,50 @@ def bake(cob, tol, merge):
     finally:
         _busy = False
     return counts
+
+
+def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_handles=True):
+    """Make the path flow: points move toward their neighbours and the handles get round.
+    Every point keeps passing on its frame (radii are refit) and Ctrl+T shifts are kept."""
+    sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
+    if sp is None or len(sp.bezier_points) < 3:
+        return 0
+    s = cob.nkpath
+    bp = sp.bezier_points
+    n = len(bp)
+    get = lambda key, k=3: (lambda a: (bp.foreach_get(key, a), a.reshape(-1, k) if k > 1 else a)[1])(np.empty(n * k))
+    P, HL, HR = get("co"), get("handle_left"), get("handle_right")
+    r = get("radius", 1)
+    sel = np.array([p.select_control_point for p in bp], bool)
+    movable = sel if (only_selected and sel[1:-1].any()) else None
+    # frame of each point without the time shifts: what the radii must keep
+    base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
+    P2 = core.fair_points(P, strength, iterations, movable)
+    if round_handles:
+        HL2, HR2 = core.smooth_handles(P2, 1.0)
+        if movable is not None:
+            touch = movable.copy()
+            touch[1:] |= movable[:-1]; touch[:-1] |= movable[1:]
+            HL2 = np.where(touch[:, None], HL2, HL + (P2 - P))
+            HR2 = np.where(touch[:, None], HR2, HR + (P2 - P))
+    else:
+        HL2, HR2 = HL + (P2 - P), HR + (P2 - P)
+    r2 = core.fit_radii(P2, HL2, HR2, base)
+    global _busy
+    _busy = True
+    try:
+        bp.foreach_set("handle_left_type", np.zeros(n, np.int32))
+        bp.foreach_set("handle_right_type", np.zeros(n, np.int32))
+        bp.foreach_set("co", P2.ravel())
+        bp.foreach_set("handle_left", HL2.ravel())
+        bp.foreach_set("handle_right", HR2.ravel())
+        bp.foreach_set("radius", np.asarray(r2, float))
+        aligned = bp[0].bl_rna.properties["handle_left_type"].enum_items["ALIGNED"].value
+        bp.foreach_set("handle_left_type", np.full(n, aligned, np.int32))
+        bp.foreach_set("handle_right_type", np.full(n, aligned, np.int32))
+        cob.data.update_tag()
+    finally:
+        _busy = False
+    if can_drive(cob):
+        sync(cob)
+    return int(n - 2 if movable is None else movable[1:-1].sum())

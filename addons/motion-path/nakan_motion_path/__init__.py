@@ -81,8 +81,11 @@ class NKPATH_OT_create(bpy.types.Operator):
     ], default="KEYS")
     detail: FloatProperty(name="Detail", default=1.0, min=0.05, soft_max=10.0,
                           description="Automatic points: smaller = more points, closer to the movement")
-    smooth: FloatProperty(name="Smoothness", default=1.0, min=0.0, soft_max=2.0,
+    smooth: FloatProperty(name="Handle Length", default=1.0, min=0.0, soft_max=2.0,
                           description="Handle length: 0 = straight lines between poses, 1 = smooth")
+    path_smoothing: FloatProperty(name="Smooth Path", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+                                  description=("Round off rough poses: points move toward their neighbours "
+                                               "(the timing stays). You can also do it later with Smooth Path"))
     follow_parent: BoolProperty(name="Follow Parent", default=True,
                                 description=("With a parent: the curve is the movement relative to the parent, hangs from it "
                                              "and drives the animation. Off: a reference trace of the world movement"))
@@ -112,6 +115,8 @@ class NKPATH_OT_create(bpy.types.Operator):
         try:
             cob, linked, n = path.create(context, ob, bone, rng[0], rng[1], self.control, self.detail, self.smooth,
                                          self.follow_parent)
+            if cob is not None and self.path_smoothing > 0:
+                path.smooth_path(cob, self.path_smoothing, 4)
         finally:
             if mode == "POSE":
                 context.view_layer.objects.active = ob
@@ -327,6 +332,43 @@ class NKPATH_OT_relink(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class NKPATH_OT_smooth(bpy.types.Operator):
+    bl_idname = "nkpath.smooth"
+    bl_label = "Smooth Path"
+    bl_description = ("Make the path flow: points move toward their neighbours and the handles get round. "
+                      "Every point keeps its frame and your time shifts stay. In Edit Mode with points "
+                      "selected, only those points are smoothed")
+    bl_options = {"REGISTER", "UNDO"}
+
+    strength: FloatProperty(name="Strength", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
+                            description="How much each pass pulls the points toward their neighbours")
+    iterations: IntProperty(name="Passes", default=4, min=1, soft_max=30,
+                            description="More passes = rounder path")
+    round_handles: BoolProperty(name="Round Handles", default=True,
+                                description="Recalculate the handles so the curve flows through the points")
+
+    @classmethod
+    def poll(cls, context):
+        return _active_path(context) is not None
+
+    def execute(self, context):
+        c = _active_path(context)
+        was_edit = context.mode == "EDIT_CURVE"
+        if was_edit:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        try:
+            n = path.smooth_path(c, self.strength, self.iterations, only_selected=was_edit,
+                                 round_handles=self.round_handles)
+        finally:
+            if was_edit:
+                bpy.ops.object.mode_set(mode="EDIT")
+        if not n:
+            self.report({"WARNING"}, "Nothing to smooth: the path needs at least 3 points.")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Smoothed {n} points. Timing kept.")
+        return {"FINISHED"}
+
+
 class NKPATH_OT_bake(bpy.types.Operator):
     bl_idname = "nkpath.bake"
     bl_label = "Bake Animation"
@@ -506,6 +548,19 @@ class _PathSub:
         return _active_path(context) is not None
 
 
+class NKPATH_PT_shape(_PathSub, bpy.types.Panel):
+    bl_label = "Shape"
+
+    def draw(self, context):
+        layout = self.layout
+        _wrap(layout, context, "Rough poses? Smooth Path rounds the path and keeps the timing.", "SMOOTHCURVE")
+        row = layout.row()
+        row.scale_y = 1.2
+        row.operator("nkpath.smooth", icon="MOD_SMOOTH")
+        if context.mode == "EDIT_CURVE":
+            _wrap(layout, context, "Only the selected points are smoothed.")
+
+
 class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
     bl_label = "Timing"
 
@@ -586,8 +641,8 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
 
 
 classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
-           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_bake, NKPATH_OT_select_target,
-           NKPATH_PT_main, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_bake, NKPATH_PT_options, NKPATH_PT_shortcuts)
+           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
+           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_bake, NKPATH_PT_options, NKPATH_PT_shortcuts)
 
 
 def register():
