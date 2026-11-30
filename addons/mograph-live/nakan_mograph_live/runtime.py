@@ -425,6 +425,9 @@ def _field_key(ob, f):
         return texture_key(f.image, f.empty)
     if f.shape == "GEOMETRY":
         return geometry_field_key(ob, f)
+    if f.shape == "PAINT":
+        from . import paint
+        return paint.field_key(ob, f)
     if f.shape in {"VERTEX_MAP", "CURVE"}:
         from . import extras
         return extras.vertex_map_key(ob, f) if f.shape == "VERTEX_MAP" else extras.curve_field_key(ob, f)
@@ -459,7 +462,7 @@ def falloff_specs(ob, falloffs):
                                contour=f.contour, steps=int(f.steps), out_min=float(f.out_min),
                                out_max=float(f.out_max), formula=f.formula if f.shape == "FORMULA" else "",
                                tex_key=_field_key(ob, f),
-                               angle=float(f.angle),
+                               angle=float(f.angle), ring=float(f.ring), length=float(f.length),
                                rate=float(f.rate), attr=f.attr_name if f.shape == "ATTRIBUTE" else "",
                                cascade_start=float(f.cascade_start), cascade_spacing=float(f.cascade_spacing),
                                cascade_duration=float(f.cascade_duration),
@@ -552,7 +555,7 @@ def effector_specs(ob, with_map=False):
             affect_color=bool(e.affect_color), color=tuple(round(float(x), 6) for x in e.color),
             formula=e.formula if e.kind == "FORMULA" else "", tex_key=tex, matrix_inv=pinv,
             spline_mode=e.spline_mode, spline_start=float(e.spline_start), spline_end=float(e.spline_end),
-            spline_offset=float(e.spline_offset), spline_align=bool(e.spline_align), group_size=int(e.group_size),
+            spline_offset=float(e.spline_offset), spline_align=bool(e.spline_align), group_size=int(e.re_range if e.kind == "REEFFECTOR" else e.group_size),
             falloffs=falloffs))
         smap.append(ei)
     return (tuple(out), smap) if with_map else tuple(out)
@@ -831,7 +834,22 @@ def weight_attr_name(name):
     return "w_" + (_re.sub(r"\W+", "_", name.strip().lower()).strip("_") or "effector")
 
 
-def passthrough(r):
+def piece_boxes(coll):
+    """Centro e tamanho da caixa (espaço local) de cada pedaço, na ordem do Collection Info."""
+    from .source import ordered_objects
+    obs = ordered_objects(coll) if coll is not None else []
+    ctr = np.zeros((max(len(obs), 1), 3), np.float32); size = np.ones((max(len(obs), 1), 3), np.float32)
+    for i, o in enumerate(obs):
+        try:
+            bb = np.array([v[:] for v in o.bound_box], np.float64)
+        except Exception:
+            continue
+        lo, hi = bb.min(0), bb.max(0)
+        ctr[i] = (lo + hi) * 0.5; size[i] = np.maximum(hi - lo, 1e-4)
+    return ctr, size
+
+
+def passthrough(r, ob=None):
     """Atributos que seguem até as instâncias: os do GN (sem os internos do addon) e o
     peso de cada effector (w_<nome>), para outro GN ou o material usarem."""
     if r is None or r.pipeline is None:
@@ -849,9 +867,16 @@ def passthrough(r):
         if kind == "INHERIT" and w.shape == (n,):
             progress = np.clip(w, 0.0, 1.0)          # o último Inheritance da pilha
     # dados por clone para o Geometry Nodes (node Clone Info): quem já veio do GN da fonte tem prioridade
-    if r.static_extra[0] is not c:           # mesmos clones → mesmos arrays (a escrita pula o que não mudou)
-        r.static_extra = (c, {"rest_position": c.rest_pos.astype(np.float32),
-                              "clone_id": np.asarray(getattr(c, "ids", np.arange(n))).astype(np.int32)})
+    want_box = ob is not None and ob.nakan_mograph.display_mode in {"BOX", "POINTS"}
+    if r.static_extra[0] is not c or ("nmg_bsize" in r.static_extra[1]) != want_box:
+        # mesmos clones → mesmos arrays (a escrita pula o que não mudou)
+        st = {"rest_position": c.rest_pos.astype(np.float32),
+              "clone_id": np.asarray(getattr(c, "ids", np.arange(n))).astype(np.int32)}
+        if want_box:                          # modos de exibição Box/Points: a caixa do pedaço de cada clone
+            bc, bs = piece_boxes(ob.nakan_mograph.pieces_collection)
+            pi = np.clip(np.asarray(c.piece_index, dtype=np.int64), 0, len(bc) - 1)
+            st["nmg_bctr"] = bc[pi]; st["nmg_bsize"] = bs[pi]
+        r.static_extra = (c, st)
     extra = dict(r.static_extra[1])
     if r.last_pos is not None and len(r.last_pos) == n:
         extra["offset"] = (np.asarray(r.last_pos) - c.rest_pos).astype(np.float32)
@@ -976,22 +1001,27 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
         F = len(buf)
         output.write_frames(me, np.stack([b[2] for b in buf]), np.stack([b[3] for b in buf]),
                             np.stack([b[4] for b in buf]), piece_index(ob), np.stack([b[5] for b in buf]),
-                            passthrough(r))
+                            passthrough(r, ob))
         fstart, fcount = frame - (F - 1), F
     else:
         r.trail_buf = []
         output.write_frames(me, pos[None], rot[None], scl[None], piece_index(ob),
-                            None if col is None else col[None], passthrough(r))
+                            None if col is None else col[None], passthrough(r, ob))
         fstart, fcount = frame, 1
     if ob.data != me:
         ob.data = me
     src = s.source_object if s.source_type in {"OBJECT", "POINTS", "TEXT"} else None
     marked = bool(getattr(r.pipeline.clones, "marked", False)) if r.pipeline is not None else False
     output.set_inputs(ob, count=n, frame_start=fstart, frame_count=fcount, source=src, keep_rest=marked,
-                      trail_frames=H)
+                      trail_frames=H, **_display_inputs(s))
     r.dirty = False
     r.stats["write_seconds"] = time.perf_counter() - t0
     return r.stats["write_seconds"]
+
+
+def _display_inputs(s):
+    from .props import DISPLAY_INDEX
+    return {"display": DISPLAY_INDEX.get(s.display_mode, 0), "display_percent": float(s.display_percent)}
 
 
 def show_bake(ob):
@@ -1002,7 +1032,7 @@ def show_bake(ob):
             ob.data = s.bake_mesh
         n = len(s.bake_mesh.vertices) // max(s.baked_count, 1)
         output.set_inputs(ob, count=n, frame_start=s.baked_start, frame_count=s.baked_count,
-                          trail_frames=int(s.trail_frames))
+                          trail_frames=int(s.trail_frames), **_display_inputs(s))
 
 
 # ------------------------------------------------------------------ handlers

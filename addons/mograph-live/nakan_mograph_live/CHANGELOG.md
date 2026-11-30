@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0 — Display modes, weight brush, MoSpline, ReEffector
+- **Viewport Display** (Output and Utilities): Full, Box (a box the size of each piece) or Points (one dot per
+  clone), and Show % to display only part of the clones. Only in the viewport: the render is always full, and
+  Read Clones, Clone Info and Tracer keep reading the real clones.
+- **Paint** falloff: paint the weight on the clones with a brush in the viewport (Ctrl erases, [ ] size,
+  Shift+[ ] strength), with Fill, Clear and Invert. Stored per clone ID in the file.
+- **MoSpline**: a curve grows out of each clone, with Length, Curl, Spiral, Noise, Gravity, Taper and an
+  optional tube, grown by a weight (a field or an effector's w_<name>). Button in Output and Utilities and
+  node in Shift+A > MoGraph.
+- **ReEffector**: where its falloff is, the clones go back to how they were before the effectors above it
+  (all of them, or the last few).
+- **Torus** and **Capsule** falloffs, also in the MoGraph Field node.
+
 ## 1.2.1 — Fix
 - Push Apart with a falloff: clones the falloff leaves now go back to rest. Before, once pushed they
   stayed pushed wherever the falloff went.

@@ -15,6 +15,7 @@ INHERIT herda posição/rotação/escala de outra fonte por índice (outro objet
 SPLINE  leva os clones para uma curva (pela ordem ou para o ponto mais perto); Offset desliza
 SOUND   o volume de um áudio (ou uma faixa de frequência por clone) multiplica Position/Rotation/Scale
 GROUP   (no Pipeline) Strength e falloff que multiplicam os N effectors logo abaixo
+REEFFECTOR (no Pipeline) onde o falloff dele está, desfaz os effectors acima (todos ou os N últimos)
 PUSH_APART  separa os clones pela forma real (resolvido no Pipeline, não aqui)
 Escala: multiplicador (1 = nada). Rotação: Euler XYZ em radianos.
 """

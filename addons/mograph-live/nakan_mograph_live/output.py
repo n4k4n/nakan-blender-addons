@@ -14,7 +14,7 @@ renderiza no farm sem precisar do addon instalado nos workers.
 import bpy
 import numpy as np
 
-TREE_NAME = ".MoGraph Clones Output v8"     # o ponto esconde o grupo do menu Add
+TREE_NAME = ".MoGraph Clones Output v9"     # o ponto esconde o grupo do menu Add
 MOD_NAME = "MoGraph Output (automatic)"
 
 
@@ -30,6 +30,93 @@ ATTR_DEAD = "nmg_dead"        # bake com quantidade variável: slot sem clone ne
 
 
 # ------------------------------------------------------------------ node tree
+def _display_refs(N, L, gi, pieces, ind, math, sample, base0, count):
+    """Modo de exibição só no viewport (o render é sempre completo). As instâncias continuam as
+    mesmas (posição, rotação, escala, atributos): só muda a geometria que cada uma mostra, então
+    Read Clones / Clone Info / Tracer leem igual.
+      0 Full    os pedaços
+      1 Box     a caixa de cada pedaço
+      2 Points  um ponto por clone, no centro do pedaço
+    Display Percent: mostra só essa porcentagem dos clones (os outros ficam vazios)."""
+    x0, y0 = -200, -1300
+    isv = N.new("GeometryNodeIsViewport"); isv.location = (x0, y0)
+    mode = math("MULTIPLY", isv.outputs[0], gi.outputs["Display"], (x0 + 150, y0))
+    pct = math("SUBTRACT", 100.0, math("MULTIPLY", isv.outputs[0],
+                                       math("SUBTRACT", 100.0, gi.outputs["Display Percent"], (x0 + 150, y0 - 300)),
+                                       (x0 + 300, y0 - 300)), (x0 + 450, y0 - 300))
+    # Box/Points: uma referência por clone, todas com a MESMA geometria (um cubo ou um ponto: a GPU
+    # instancia de uma vez), com a caixa do pedaço do clone no transform dela (nmg_bctr/nmg_bsize,
+    # escritos pelo addon nesses modos; num bake antigo sem eles, caixas de 0.2)
+    cube = N.new("GeometryNodeMeshCube"); cube.location = (x0, y0 - 600)
+    cube.inputs["Size"].default_value = (1.0, 1.0, 1.0)
+    for k in ("Vertices X", "Vertices Y", "Vertices Z"):
+        cube.inputs[k].default_value = 2
+    dot = N.new("GeometryNodePoints"); dot.location = (x0, y0 - 800)
+    dot.inputs["Count"].default_value = 1; dot.inputs["Radius"].default_value = 0.5
+    is_pts = math("COMPARE", mode, 2.0, (x0 + 150, y0 - 900))
+    shape = N.new("GeometryNodeSwitch"); shape.input_type = "GEOMETRY"; shape.location = (x0 + 300, y0 - 700)
+    L.new(is_pts, shape.inputs["Switch"]); L.new(cube.outputs[0], shape.inputs["False"])
+    L.new(dot.outputs[0], shape.inputs["True"])
+    nbc = N.new("GeometryNodeInputNamedAttribute"); nbc.data_type = "FLOAT_VECTOR"; nbc.location = (x0, y0 - 450)
+    nbc.inputs["Name"].default_value = "nmg_bctr"
+    nbs = N.new("GeometryNodeInputNamedAttribute"); nbs.data_type = "FLOAT_VECTOR"; nbs.location = (x0, y0 - 1000)
+    nbs.inputs["Name"].default_value = "nmg_bsize"
+    bc = sample("FLOAT_VECTOR", nbc.outputs["Attribute"], base0, (x0 + 150, y0 - 450))
+    bs = sample("FLOAT_VECTOR", nbs.outputs["Attribute"], base0, (x0 + 150, y0 - 1000))
+    ln = N.new("ShaderNodeVectorMath"); ln.operation = "LENGTH"; ln.location = (x0 + 300, y0 - 1100)
+    L.new(bs, ln.inputs[0])
+    has = math("GREATER_THAN", ln.outputs["Value"], 0.0, (x0 + 450, y0 - 1100))
+    sw_s = N.new("GeometryNodeSwitch"); sw_s.input_type = "VECTOR"; sw_s.location = (x0 + 600, y0 - 1000)
+    L.new(has, sw_s.inputs["Switch"]); sw_s.inputs["False"].default_value = (0.2, 0.2, 0.2)
+    L.new(bs, sw_s.inputs["True"])
+    # Points: o ponto tem o tamanho de ~40% da média da caixa
+    avg = N.new("ShaderNodeVectorMath"); avg.operation = "DOT_PRODUCT"; avg.location = (x0 + 750, y0 - 1150)
+    L.new(sw_s.outputs[0], avg.inputs[0]); avg.inputs[1].default_value = (0.4 / 3, 0.4 / 3, 0.4 / 3)
+    psz = N.new("ShaderNodeCombineXYZ"); psz.location = (x0 + 900, y0 - 1150)
+    for k in range(3):
+        L.new(avg.outputs["Value"], psz.inputs[k])
+    sw_p = N.new("GeometryNodeSwitch"); sw_p.input_type = "VECTOR"; sw_p.location = (x0 + 1000, y0 - 1000)
+    L.new(is_pts, sw_p.inputs["Switch"]); L.new(sw_s.outputs[0], sw_p.inputs["False"])
+    L.new(psz.outputs[0], sw_p.inputs["True"])
+    bpts = N.new("GeometryNodePoints"); bpts.location = (x0 + 600, y0 - 450)
+    L.new(count, bpts.inputs["Count"]); L.new(bc, bpts.inputs["Position"])
+    biop = N.new("GeometryNodeInstanceOnPoints"); biop.location = (x0 + 1000, y0 - 500)
+    L.new(bpts.outputs[0], biop.inputs["Points"]); L.new(shape.outputs[0], biop.inputs["Instance"])
+    L.new(sw_p.outputs[0], biop.inputs["Scale"])
+    proxy_refs = biop.outputs[0]
+    isw = N.new("GeometryNodeIndexSwitch"); isw.data_type = "GEOMETRY"; isw.location = (x0 + 1100, y0 - 500)
+    while len([sk for sk in isw.inputs if sk.name != "Index" and sk.bl_idname != "NodeSocketVirtual"]) < 3:
+        isw.index_switch_items.new()
+    items = [sk for sk in isw.inputs if sk.name != "Index" and sk.bl_idname != "NodeSocketVirtual"]
+    L.new(mode, isw.inputs["Index"])
+    L.new(pieces, items[0]); L.new(proxy_refs, items[1]); L.new(proxy_refs, items[2])
+    # um item vazio primeiro no Join: os clones escondidos pelo
+    # Display Percent apontam para ele; os outros, para o seu item + 1
+    # (Geometry to Instance sem geometria não cria instância: um ponto de raio 0, que não aparece)
+    zp = N.new("GeometryNodePoints"); zp.location = (x0 + 950, y0 - 800)
+    zp.inputs["Count"].default_value = 1; zp.inputs["Radius"].default_value = 0.0
+    empty = N.new("GeometryNodeGeometryToInstance"); empty.location = (x0 + 1100, y0 - 800)
+    L.new(zp.outputs[0], empty.inputs[0])
+    jn = N.new("GeometryNodeJoinGeometry"); jn.location = (x0 + 1300, y0 - 600)
+    L.new(isw.outputs[0], jn.inputs[0])
+    L.new(empty.outputs[0], jn.inputs[0])            # a última ligação entra primeiro no Join
+    cidx = N.new("GeometryNodeInputIndex"); cidx.location = (x0 + 300, y0 + 150)
+    ism = N.new("GeometryNodeIndexSwitch"); ism.data_type = "INT"; ism.location = (x0 + 600, y0 + 150)
+    while len([sk for sk in ism.inputs if sk.name != "Index" and sk.bl_idname != "NodeSocketVirtual"]) < 3:
+        ism.index_switch_items.new()
+    its = [sk for sk in ism.inputs if sk.name != "Index" and sk.bl_idname != "NodeSocketVirtual"]
+    L.new(mode, ism.inputs["Index"])
+    L.new(ind, its[0]); L.new(cidx.outputs[0], its[1]); L.new(cidx.outputs[0], its[2])
+    rv = N.new("FunctionNodeRandomValue"); rv.data_type = "FLOAT"; rv.location = (x0 + 450, y0 + 350)
+    rv.inputs["Seed"].default_value = 7919
+    fl = [sk for sk in rv.inputs if sk.enabled and sk.type == "VALUE" and sk.name in ("Min", "Max")]
+    fl[0].default_value = 0.0; fl[1].default_value = 100.0
+    vis = math("SUBTRACT", 1.0, math("GREATER_THAN", [o for o in rv.outputs if o.enabled][0], pct,
+                                     (x0 + 600, y0 + 450)), (x0 + 750, y0 + 350))
+    fin_idx = math("MULTIPLY", vis, math("ADD", ism.outputs[0], 1.0, (x0 + 750, y0 + 150)), (x0 + 900, y0 + 250))
+    return jn.outputs[0], fin_idx, mode
+
+
 def _build_tree():
     t = bpy.data.node_groups.new(TREE_NAME, "GeometryNodeTree")
     t.is_modifier = True
@@ -44,6 +131,9 @@ def _build_tree():
     iface.new_socket("Output Points", in_out="INPUT", socket_type="NodeSocketBool")
     iface.new_socket("Keep Rest", in_out="INPUT", socket_type="NodeSocketBool")
     s = iface.new_socket("Trail Frames", in_out="INPUT", socket_type="NodeSocketInt"); s.min_value = 0
+    s = iface.new_socket("Display", in_out="INPUT", socket_type="NodeSocketInt"); s.min_value = 0; s.max_value = 2
+    s = iface.new_socket("Display Percent", in_out="INPUT", socket_type="NodeSocketFloat")
+    s.default_value = 100.0; s.min_value = 0.0; s.max_value = 100.0
     iface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     N, L = t.nodes, t.links
@@ -143,11 +233,12 @@ def _build_tree():
     ci.inputs["Separate Children"].default_value = True
     ci.inputs["Reset Children"].default_value = True
 
+    refs, ref_index, disp_mode = _display_refs(N, L, gi, ci.outputs[0], ind, math, sample, base0, count)
     iop = N.new("GeometryNodeInstanceOnPoints"); iop.location = (700, 0)
     L.new(pts.outputs[0], iop.inputs["Points"])
-    L.new(ci.outputs[0], iop.inputs["Instance"])
+    L.new(refs, iop.inputs["Instance"])
     iop.inputs["Pick Instance"].default_value = True
-    L.new(ind, iop.inputs["Instance Index"])
+    L.new(ref_index, iop.inputs["Instance Index"])
     L.new(rot, iop.inputs["Rotation"])
     L.new(scl, iop.inputs["Scale"])
 
@@ -159,8 +250,16 @@ def _build_tree():
         L.new(value, n.inputs["Value"])
         return n.outputs[0]
 
+    # Box/Points: a geometria mostrada leva a caixa no transform da instância; o transform
+    # verdadeiro do clone vai em nmg_xform para o Read Clones (Clone Info, Tracer) ler certo
+    ctf = N.new("FunctionNodeCombineTransform"); ctf.location = (700, -300)
+    L.new(pos, ctf.inputs["Translation"]); L.new(rot, ctf.inputs["Rotation"]); L.new(scl, ctf.inputs["Scale"])
+    gx = store(iop.outputs[0], "FLOAT4X4", "INSTANCE", "nmg_xform", ctf.outputs[0], (850, -100))
+    swx = N.new("GeometryNodeSwitch"); swx.input_type = "GEOMETRY"; swx.location = (950, 0)
+    L.new(math("GREATER_THAN", disp_mode, 0.5, (850, -300)), swx.inputs["Switch"])
+    L.new(iop.outputs[0], swx.inputs["False"]); L.new(gx, swx.inputs["True"])
     # atributos para outro GN ler (Object Info → este objeto)
-    g = store(iop.outputs[0], "INT", "INSTANCE", "clone_index", idx.outputs[0], (900, 100))
+    g = store(swx.outputs[0], "INT", "INSTANCE", "clone_index", idx.outputs[0], (900, 100))
     g = store(g, "INT", "INSTANCE", "piece_index", ind, (1100, 100))
     # cor por clone: no material use Attribute (Instancer) com o nome "color"
     g = store(g, "FLOAT_COLOR", "INSTANCE", "color", col, (1300, 100))
@@ -319,7 +418,7 @@ def _ensure_attrs(me):
         a.new(ATTR_DEAD, "BOOLEAN", "POINT")
 
 
-_STATIC = {"rest_position", "clone_id"}
+_STATIC = {"rest_position", "clone_id", "nmg_bctr", "nmg_bsize"}
 _written = {}     # (malha, atributo) → (id do array, total): pula reescrever o que não mudou
 
 

@@ -7,7 +7,8 @@ from . import output, runtime
 from .props import EFFECTOR_KINDS, FALLOFF_SHAPES
 
 EMPTY_DISPLAY = {"SPHERE": "SPHERE", "BOX": "CUBE", "CYLINDER": "CIRCLE", "CONE": "CONE",
-                 "LINEAR": "SINGLE_ARROW", "TEXTURE": "IMAGE", "RADIAL": "ARROWS"}
+                 "LINEAR": "SINGLE_ARROW", "TEXTURE": "IMAGE", "RADIAL": "ARROWS",
+                 "TORUS": "CIRCLE", "CAPSULE": "SPHERE"}
 
 
 def _out(context):
@@ -123,7 +124,15 @@ class NMG_OT_effector_add(bpy.types.Operator):
             e.sound_start = context.scene.frame_start
         elif self.kind == "GROUP":
             e.group_size = 2
+        elif self.kind == "REEFFECTOR":
+            e.affect_color = True
         s.effector_index = len(s.effectors) - 1
+        if self.kind == "REEFFECTOR":
+            # sem falloff ele desfaria tudo: começa com uma esfera para mover no viewport
+            try:
+                bpy.ops.nakan_mograph.falloff_add(shape="SPHERE", target="EFFECTOR")
+            except Exception:
+                pass
         runtime.mark_dirty(ob)
         return {"FINISHED"}
 
@@ -204,6 +213,10 @@ class NMG_OT_falloff_add(bpy.types.Operator):
         f.shape = self.shape
         if len(owner.falloffs) > 1:
             f.blend = "MAX"
+        if self.shape == "PAINT":
+            from . import paint
+            f.paint_key = paint.new_key()
+            s.show_weights = True
         if self.shape == "CASCADE":
             f.cascade_start = float(context.scene.frame_current)
             f.contour = "SMOOTH"            # cada clone acelera e freia

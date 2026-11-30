@@ -1,6 +1,6 @@
 """Nodes nativos de Geometry Nodes (rodam dentro de qualquer árvore, sem o addon calcular nada):
 
-MoGraph Field     peso 0–1 de um falloff (Sphere, Box, Cylinder, Cone, Linear, Radial) dirigido por um
+MoGraph Field     peso 0–1 de um falloff (Sphere, Box, Cylinder, Cone, Linear, Radial, Torus, Capsule) dirigido por um
                   Empty, com as mesmas contas do addon, para qualquer geometria
 MoGraph Effector  Plain / Random / Noise / Step aplicados nas instâncias da sua árvore, com peso por
                   field (ligue um MoGraph Field)
@@ -11,7 +11,8 @@ FIELD = "MoGraph Field"
 EFFECTOR = "MoGraph Effector"
 _VERSION = 1
 
-SHAPES = ("Sphere", "Box", "Cylinder", "Cone", "Linear", "Radial")
+SHAPES = ("Sphere", "Box", "Cylinder", "Cone", "Linear", "Radial", "Torus", "Capsule")
+_FIELD_VERSION = 2
 MODES = ("Plain", "Random", "Noise", "Step")
 
 
@@ -84,20 +85,25 @@ def _menu_switch(b, menu_socket, names, values, dtype="FLOAT"):
     return ms.outputs["Output"]
 
 
-def _fresh(name, description):
+def _fresh(name, description, version=_VERSION):
+    """Grupo novo, ou o antigo com os nodes refeitos. A interface fica (os sockets que faltam são
+    criados depois), para as ligações nas árvores do usuário continuarem."""
     t = bpy.data.node_groups.get(name)
-    if t is not None and t.bl_idname == "GeometryNodeTree" and t.get("nmg_v", 0) >= _VERSION:
+    if t is not None and t.bl_idname == "GeometryNodeTree" and t.get("nmg_v", 0) >= version:
         return t, False
     if t is None or t.bl_idname != "GeometryNodeTree":
         t = bpy.data.node_groups.new(name, "GeometryNodeTree")
     else:
-        t.nodes.clear(); t.interface.clear()
+        t.nodes.clear()
     t.description = description
     return t, True
 
 
 def _socket(t, name, kind, io="INPUT", desc="", default=None, mn=None, mx=None, default_input=None, hide=False,
             subtype=None):
+    for it in t.interface.items_tree:
+        if getattr(it, "item_type", "") == "SOCKET" and it.in_out == io and it.name == name:
+            return it
     s = t.interface.new_socket(name, in_out=io, socket_type=kind)
     s.description = desc
     if subtype:
@@ -121,7 +127,8 @@ def _socket(t, name, kind, io="INPUT", desc="", default=None, mn=None, mx=None, 
 # ------------------------------------------------------------------ MoGraph Field
 def get_field():
     t, new = _fresh(FIELD, "Weight 0–1 of a MoGraph falloff shape placed by an Empty, for any geometry. "
-                           "Same math as the add-on's falloffs, so the same Empty gives the same result")
+                           "Same math as the add-on's falloffs, so the same Empty gives the same result",
+                    _FIELD_VERSION)
     if not new:
         return t
     _socket(t, "Shape", "NodeSocketMenu", desc="Falloff shape (in the Empty's space)")
@@ -136,6 +143,10 @@ def get_field():
     _socket(t, "Position", "NodeSocketVector", desc="Where to measure (default: the position of each element)",
             default_input="POSITION", hide=True)
     _socket(t, "Weight", "NodeSocketFloat", io="OUTPUT", desc="0 outside, 1 inside")
+    _socket(t, "Ring", "NodeSocketFloat", desc="Torus: thickness of the tube (radius, in the Empty's size)",
+            default=0.25, mn=0.001)
+    _socket(t, "Length", "NodeSocketFloat", desc="Capsule: half the length of the straight part (in the Empty's size)",
+            default=1.0, mn=0.0)
     b = _B(t)
     gi = b.node("NodeGroupInput"); go = b.node("NodeGroupOutput")
     oi = b.node("GeometryNodeObjectInfo", transform_space="RELATIVE")
@@ -163,12 +174,19 @@ def get_field():
     rad_w = b.smooth01(b.math("DIVIDE", b.math("SUBTRACT", sweep, ang), b.math("MULTIPLY", soft, 0.25)))
     full = b.math("GREATER_THAN", sweep, 0.99999)
     radial = b.math("MAXIMUM", rad_w, full)
-    w = _menu_switch(b, gi.outputs["Shape"], SHAPES, (sphere, box, cyl, cone, linear, radial))
+    tor_d = b.math("DIVIDE", b.math("SQRT", b.math("ADD", b.math("POWER", b.math("SUBTRACT", rxy, 1.0), 2.0),
+                                                    b.math("MULTIPLY", z, z))),
+                   b.math("MAXIMUM", gi.outputs["Ring"], 1e-6))
+    torus = edge(tor_d)
+    h = b.math("MAXIMUM", gi.outputs["Length"], 0.0)
+    zc = b.math("SUBTRACT", z, b.math("MINIMUM", b.math("MAXIMUM", z, b.math("MULTIPLY", h, -1.0)), h))
+    capsule = edge(b.math("SQRT", b.math("ADD", b.math("MULTIPLY", rxy, rxy), b.math("MULTIPLY", zc, zc))))
+    w = _menu_switch(b, gi.outputs["Shape"], SHAPES, (sphere, box, cyl, cone, linear, radial, torus, capsule))
     inv_w = b.math("SUBTRACT", 1.0, w)
     sw = b.node("GeometryNodeSwitch", input_type="FLOAT")
     b.link(gi.outputs["Invert"], sw.inputs["Switch"]); b.link(w, sw.inputs["False"]); b.link(inv_w, sw.inputs["True"])
     b.link(sw.outputs[0], go.inputs["Weight"])
-    t["nmg_v"] = _VERSION
+    t["nmg_v"] = _FIELD_VERSION
     return t
 
 
@@ -264,4 +282,152 @@ def get_effector():
     b.link(si.outputs[0], go.inputs["Instances"])
     b.link(w, go.inputs["Weight"])
     t["nmg_v"] = _VERSION
+    return t
+
+
+# ------------------------------------------------------------------ MoGraph MoSpline
+MOSPLINE = "MoGraph MoSpline"
+_MOSPLINE_VERSION = 1
+
+
+def get_mospline():
+    """Uma curva que nasce de cada clone/ponto (como o MoSpline do C4D): comprimento, curvatura,
+    espiral, ruído e gravidade; o peso (ligue um MoGraph Field ou o w_<effector>) faz crescer."""
+    t, new = _fresh(MOSPLINE, "One curve grows out of each instance or point, along its local Z: Length, Curl, Spiral, "
+                              "Noise and Gravity. Plug a MoGraph Field (or a w_<effector> attribute) in Weight to grow "
+                              "them where the field is", _MOSPLINE_VERSION)
+    if not new:
+        return t
+    S = "NodeSocket"
+    _socket(t, "Geometry", S + "Geometry", desc="Instances (e.g. Read Clones > Instances), points or mesh vertices")
+    _socket(t, "Weight", S + "Float", desc="0–1 per clone. Plug a MoGraph Field, or Named Attribute w_<effector>",
+            default=1.0, mn=0.0, mx=1.0, subtype="FACTOR")
+    _socket(t, "Grow by Weight", S + "Bool", desc="The weight grows the curve (End × weight)", default=True)
+    _socket(t, "Length by Weight", S + "Bool", desc="The weight also scales the length", default=False)
+    _socket(t, "Length", S + "Float", desc="Length of each curve", default=1.0, mn=0.0, subtype="DISTANCE")
+    _socket(t, "Start", S + "Float", desc="Where the curve starts (0–1)", default=0.0, mn=0.0, mx=1.0, subtype="FACTOR")
+    _socket(t, "End", S + "Float", desc="Where the curve ends (0–1). Animate 0→1 to grow", default=1.0, mn=0.0,
+            mx=1.0, subtype="FACTOR")
+    _socket(t, "Resolution", S + "Int", desc="Points per curve", default=24, mn=1, mx=512)
+    _socket(t, "Direction", S + "Vector", desc="Turns the growth direction (the clone's local Z) by this rotation",
+            subtype="EULER")
+    _socket(t, "Curl", S + "Float", desc="Bends each curve by this angle in total (around its local X)",
+            default=0.0, subtype="ANGLE")
+    _socket(t, "Spiral Radius", S + "Float", desc="Radius of a spiral around the growth direction", default=0.0,
+            mn=0.0, subtype="DISTANCE")
+    _socket(t, "Spiral Turns", S + "Float", desc="Turns of the spiral along the curve", default=3.0)
+    _socket(t, "Noise", S + "Float", desc="Random wiggle (grows along the curve)", default=0.0, mn=0.0,
+            subtype="DISTANCE")
+    _socket(t, "Noise Scale", S + "Float", desc="How many wiggles along the curve", default=2.0, mn=0.0)
+    _socket(t, "Seed", S + "Int", desc="Changes the noise", default=0)
+    _socket(t, "Gravity", S + "Float", desc="Pulls the tip down (world −Z), proportional to the length", default=0.0)
+    _socket(t, "Radius", S + "Float", desc="Curve radius (thickness of the tube)", default=0.02, mn=0.0,
+            subtype="DISTANCE")
+    _socket(t, "Taper", S + "Float", desc="The radius thins out to the tip (1 = point)", default=1.0, mn=0.0, mx=1.0,
+            subtype="FACTOR")
+    _socket(t, "Tube", S + "Bool", desc="Off: just the curves; on: a mesh tube with Radius", default=False)
+    _socket(t, "Curves", S + "Geometry", io="OUTPUT",
+            desc="One curve per clone. Point attributes: mospline_u (0 at the root, 1 at the tip), clone_index")
+    b = _B(t)
+    N, L = b.N, b.L
+    gi = b.node("NodeGroupInput"); go = b.node("NodeGroupOutput")
+    G = gi.outputs
+    # --- raízes: instâncias (com a rotação delas), nuvem de pontos e vértices de malha
+    sep = b.node("GeometryNodeSeparateComponents"); b.link(G["Geometry"], sep.inputs[0])
+    sr = b.node("GeometryNodeStoreNamedAttribute", data_type="QUATERNION", domain="INSTANCE")
+    sr.inputs["Name"].default_value = "rotation"
+    b.link(sep.outputs["Instances"], sr.inputs["Geometry"])
+    b.link(b.node("GeometryNodeInputInstanceRotation").outputs[0], sr.inputs["Value"])
+    i2p = b.node("GeometryNodeInstancesToPoints"); b.link(sr.outputs[0], i2p.inputs["Instances"])
+    m2p = b.node("GeometryNodeMeshToPoints"); b.link(sep.outputs["Mesh"], m2p.inputs["Mesh"])
+    jn = b.node("GeometryNodeJoinGeometry")
+    for g_ in (m2p.outputs[0], sep.outputs["Point Cloud"], i2p.outputs[0]):
+        b.link(g_, jn.inputs[0])
+    sw_ = b.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    sw_.inputs["Name"].default_value = "_ms_w"
+    b.link(jn.outputs[0], sw_.inputs["Geometry"]); b.link(G["Weight"], sw_.inputs["Value"])
+    roots = sw_.outputs[0]
+    ds = b.node("GeometryNodeAttributeDomainSize")
+    for attr in ("component", "component_type"):
+        if hasattr(ds, attr):
+            setattr(ds, attr, "POINTCLOUD")
+            break
+    b.link(roots, ds.inputs[0])
+    n = ds.outputs["Point Count"]
+    res = b.math("MAXIMUM", G["Resolution"], 1.0)
+    per = b.math("ADD", res, 1.0)
+    pts = b.node("GeometryNodePoints"); b.link(b.math("MULTIPLY", n, per), pts.inputs["Count"])
+    idx = b.node("GeometryNodeInputIndex").outputs[0]
+    clone = b.math("FLOOR", b.math("DIVIDE", idx, per))
+    k = b.math("SUBTRACT", idx, b.math("MULTIPLY", clone, per))
+    s = b.math("DIVIDE", k, res)
+
+    def samp(dtype, val):
+        si = b.node("GeometryNodeSampleIndex", data_type=dtype, domain="POINT")
+        b.link(roots, si.inputs["Geometry"]); b.link(val, si.inputs["Value"]); b.link(clone, si.inputs["Index"])
+        return si.outputs[0]
+
+    def named(dtype, name):
+        na = b.node("GeometryNodeInputNamedAttribute", data_type=dtype)
+        na.inputs["Name"].default_value = name
+        return na.outputs["Attribute"]
+    origin = samp("FLOAT_VECTOR", b.node("GeometryNodeInputPosition").outputs[0])
+    rot = samp("QUATERNION", named("QUATERNION", "rotation"))
+    w = samp("FLOAT", named("FLOAT", "_ms_w"))
+    # crescer e comprimento pelo peso: x × (1 − on + on × w)
+    def by_w(x, on):
+        return b.math("MULTIPLY", x, b.math("ADD", b.math("SUBTRACT", 1.0, on), b.math("MULTIPLY", on, w)))
+    end = by_w(G["End"], G["Grow by Weight"])
+    length = by_w(G["Length"], G["Length by Weight"])
+    u = b.math("ADD", G["Start"], b.math("MULTIPLY", b.math("SUBTRACT", end, G["Start"]), s))
+    # curvatura: arco no plano YZ local (Curl = ângulo total)
+    c = G["Curl"]
+    tiny = b.math("LESS_THAN", b.math("ABSOLUTE", c), 1e-4)
+    cs = b.math("ADD", c, b.math("MULTIPLY", tiny, 1e-4))
+    ang = b.math("MULTIPLY", cs, u)
+    yl = b.math("MULTIPLY", b.math("DIVIDE", b.math("SUBTRACT", 1.0, b.math("COSINE", ang)), cs), length)
+    zl = b.math("MULTIPLY", b.math("DIVIDE", b.math("SINE", ang), cs), length)
+    a2 = b.math("MULTIPLY", b.math("MULTIPLY", G["Spiral Turns"], 6.28318531), u)
+    xs = b.math("MULTIPLY", G["Spiral Radius"], b.math("SUBTRACT", b.math("COSINE", a2), 1.0))
+    ys = b.math("MULTIPLY", G["Spiral Radius"], b.math("SINE", a2))
+    local = b.combine(xs, b.math("ADD", yl, ys), zl)
+    e2r = b.node("FunctionNodeEulerToRotation"); b.link(G["Direction"], e2r.inputs[0])
+    rr = b.node("FunctionNodeRotateRotation", rotation_space="LOCAL")
+    b.link(rot, rr.inputs["Rotation"]); b.link(e2r.outputs[0], rr.inputs["Rotate By"])
+    rv = b.node("FunctionNodeRotateVector"); b.link(local, rv.inputs["Vector"]); b.link(rr.outputs[0], rv.inputs["Rotation"])
+    # ruído (cresce ao longo da curva) e gravidade (−Z do mundo)
+    nz = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    b.link(b.combine(b.math("MULTIPLY", u, G["Noise Scale"]), 0.0, 0.0), nz.inputs["Vector"])
+    b.link(b.math("ADD", b.math("MULTIPLY", clone, 7.31), G["Seed"]), nz.inputs["W"])
+    nz.inputs["Scale"].default_value = 1.0; nz.inputs["Detail"].default_value = 1.0
+    amp = b.math("MULTIPLY", b.math("MULTIPLY", G["Noise"], 2.0), u)
+    sc_n = b.node("ShaderNodeVectorMath", operation="SCALE")
+    b.link(b.vmath("SUBTRACT", nz.outputs["Color"], (0.5, 0.5, 0.5)), sc_n.inputs[0]); b.link(amp, sc_n.inputs["Scale"])
+    noff = sc_n.outputs["Vector"]
+    grav = b.combine(0.0, 0.0, b.math("MULTIPLY", b.math("MULTIPLY", b.math("MULTIPLY", G["Gravity"], -1.0),
+                                                                    b.math("MULTIPLY", u, u)), length))
+    p = b.vmath("ADD", b.vmath("ADD", origin, rv.outputs[0]), b.vmath("ADD", noff, grav))
+    sp = b.node("GeometryNodeSetPosition"); b.link(pts.outputs[0], sp.inputs["Geometry"]); b.link(p, sp.inputs["Position"])
+    st1 = b.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    st1.inputs["Name"].default_value = "mospline_u"
+    b.link(sp.outputs[0], st1.inputs["Geometry"]); b.link(s, st1.inputs["Value"])
+    st2 = b.node("GeometryNodeStoreNamedAttribute", data_type="INT", domain="POINT")
+    st2.inputs["Name"].default_value = "clone_index"
+    b.link(st1.outputs[0], st2.inputs["Geometry"]); b.link(clone, st2.inputs["Value"])
+    p2c = b.node("GeometryNodePointsToCurves")
+    b.link(st2.outputs[0], p2c.inputs["Points"]); b.link(clone, p2c.inputs["Curve Group ID"]); b.link(k, p2c.inputs["Weight"])
+    # raio afinando na ponta
+    rad = b.math("MULTIPLY", G["Radius"], b.math("SUBTRACT", 1.0, b.math("MULTIPLY", G["Taper"], named("FLOAT", "mospline_u"))))
+    scr = b.node("GeometryNodeSetCurveRadius"); b.link(p2c.outputs[0], scr.inputs["Curve"]); b.link(rad, scr.inputs["Radius"])
+    circ = b.node("GeometryNodeCurvePrimitiveCircle"); circ.inputs["Resolution"].default_value = 8
+    circ.inputs["Radius"].default_value = 1.0
+    c2m = b.node("GeometryNodeCurveToMesh")
+    b.link(scr.outputs[0], c2m.inputs["Curve"]); b.link(circ.outputs["Curve"], c2m.inputs["Profile Curve"])
+    b.link(b.node("GeometryNodeInputRadius").outputs[0], c2m.inputs["Scale"])
+    if "Fill Caps" in c2m.inputs:
+        c2m.inputs["Fill Caps"].default_value = True
+    tube = b.node("GeometryNodeSwitch", input_type="GEOMETRY")
+    b.link(G["Tube"], tube.inputs["Switch"]); b.link(scr.outputs[0], tube.inputs["False"]); b.link(c2m.outputs[0], tube.inputs["True"])
+    b.link(tube.outputs[0], go.inputs["Curves"])
+    t["nmg_v"] = _MOSPLINE_VERSION
     return t

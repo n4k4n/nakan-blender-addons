@@ -114,6 +114,27 @@ def draw_falloffs(layout, owner, target):
             col.prop(f, "empty", text="")
         if f.shape == "RADIAL":
             col.prop(f, "angle")
+        elif f.shape == "PAINT":
+            ei = -1
+            try:
+                import re as _re
+                ei = int(_re.search(r"effectors\[(\d+)\]", owner.path_from_id()).group(1))
+            except Exception:
+                pass
+            if target != "EFFECTOR" or ei < 0:
+                col.label(text="Paint works on effector falloffs", icon="INFO")
+            else:
+                rr = col.row(align=True)
+                rr.scale_y = 1.2
+                op = rr.operator("nakan_mograph.paint_weights", text="Paint", icon="BRUSH_DATA")
+                op.effector = ei; op.falloff = i
+                for md, ic in (("FILL", "SNAP_FACE"), ("CLEAR", "X"), ("INVERT", "ARROW_LEFTRIGHT")):
+                    o2 = rr.operator("nakan_mograph.paint_fill", text="", icon=ic)
+                    o2.effector = ei; o2.falloff = i; o2.mode = md
+        elif f.shape == "TORUS":
+            col.prop(f, "ring")
+        elif f.shape == "CAPSULE":
+            col.prop(f, "length")
         if f.shape == "NOISE":
             rr = col.row(align=True)
             rr.prop(f, "noise_scale"); rr.prop(f, "noise_speed")
@@ -285,6 +306,12 @@ def draw_effector(layout, e):
     elif e.kind == "GROUP":
         c.prop(e, "group_size")
         c.label(text="Its Strength and falloff multiply the effectors below it", icon="INFO")
+    elif e.kind == "REEFFECTOR":
+        c.prop(e, "re_range")
+        row = c.row(align=True)
+        row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
+        row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Color")
+        c.label(text="Where its falloff is, the effectors above are undone", icon="INFO")
     else:
         if e.kind == "SOUND":
             c.template_ID(e, "sound", open="sound.open")
@@ -596,7 +623,12 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         row.prop(s, "output_points", text="Points Only")
         layout.operator("nakan_mograph.add_reader", icon="GEOMETRY_NODES")
         layout.operator("nakan_mograph.add_tracer", icon="CURVE_BEZCURVE")
+        layout.operator("nakan_mograph.add_mospline", icon="CURVE_PATH")
         layout.prop(s, "trail_frames", icon="CON_FOLLOWPATH")
+        col = layout.column(align=True)
+        col.label(text="Viewport Display (render is always full)", icon="RESTRICT_VIEW_OFF")
+        col.row(align=True).prop(s, "display_mode", expand=True)
+        col.prop(s, "display_percent", slider=True)
         col = layout.column(align=True)
         col.label(text="Or in Geometry Nodes: Shift+A > MoGraph > Read Clones / Clone Info", icon="INFO")
         col.label(text="Per clone: color, clone_index, clone_id, piece_index, rest_position,")

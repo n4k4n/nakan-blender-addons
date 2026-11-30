@@ -1,7 +1,7 @@
 """Nakan MoGraph Live: fratura, effectors e push apart em tempo real."""
-from . import props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx, ui, overlay
+from . import props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx, ui, overlay, paint
 
-_modules = (props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx, ui)
+_modules = (props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx, paint, ui)
 
 
 def register():

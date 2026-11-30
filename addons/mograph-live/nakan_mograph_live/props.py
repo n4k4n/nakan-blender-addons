@@ -40,6 +40,29 @@ def _trail_changed(self, context):
         runtime.mark_dirty(ob, user_edit=False)
 
 
+DISPLAY_MODES = [
+    ("FULL", "Full", "The pieces as they are", "SHADING_SOLID", 0),
+    ("BOX", "Box", "A box the size of each piece (lighter for heavy pieces)", "MESH_CUBE", 1),
+    ("POINTS", "Points", "One dot per clone (the lightest)", "POINTCLOUD_DATA", 2),
+]
+
+
+def _display_changed(self, context):
+    from . import output
+    ob = self.id_data
+    if isinstance(ob, bpy.types.Object) and ob.nakan_mograph.is_output:
+        s = ob.nakan_mograph
+        output.ensure_tree(ob)
+        output.set_inputs(ob, display=DISPLAY_INDEX[s.display_mode], display_percent=float(s.display_percent))
+        from . import runtime
+        r = runtime.peek(ob)
+        if r is not None and not s.is_baked:
+            runtime.mark_dirty(ob, user_edit=False)    # Box/Points precisam da caixa de cada pedaço
+
+
+DISPLAY_INDEX = {k: i for k, _n, _d, _ic, i in DISPLAY_MODES}
+
+
 def _output_changed(self, context):
     from . import output
     ob = self.id_data
@@ -123,6 +146,11 @@ FALLOFF_SHAPES = [
     ("VERTEX_MAP", "Vertex Map", "Weight from a vertex group of a mesh (nearest vertex)", "GROUP_VERTEX", 16),
     ("CURVE", "Curve", "Near a curve (falls to 0 at Distance), or the position along it (0 at the start, 1 at the end)",
      "CURVE_DATA", 17),
+    ("TORUS", "Torus", "Inside a ring around the Empty's Z axis (Ring = thickness of the tube)", "MESH_TORUS", 18),
+    ("CAPSULE", "Capsule", "Inside a cylinder with round ends along the Empty's Z axis (Length = the straight part)",
+     "MESH_CAPSULE", 19),
+    ("PAINT", "Paint", "Paint the weight on the clones with a brush in the viewport (stored per clone ID)",
+     "BRUSH_DATA", 20),
 ]
 
 
@@ -194,6 +222,12 @@ class NMG_Falloff(PropertyGroup):
                                   description="Reverses the cascade order (the highest ID starts)")
     angle: FloatProperty(name="Angle", default=3.14159265, min=0.0, max=6.28318531, subtype="ANGLE", update=_changed,
                          description="Radial: how far the wipe goes around, from the Empty's X axis (animate 0→360°)")
+    paint_key: StringProperty(name="Paint Map", default="", options={"HIDDEN"},
+                              description="Where the painted weights are stored on the MoGraph object")
+    ring: FloatProperty(name="Ring", default=0.25, min=0.001, soft_max=1.0, update=_changed,
+                        description="Torus: thickness of the tube (radius, in the Empty's size)")
+    length: FloatProperty(name="Length", default=1.0, min=0.0, soft_max=5.0, update=_changed,
+                          description="Capsule: half the length of the straight part (in the Empty's size)")
     vertex_group: StringProperty(name="Vertex Group", default="", update=_changed,
                                  description="Vertex group of the mesh whose weight the clones take (nearest vertex)")
     curve_mode: EnumProperty(name="Mode", update=_changed, items=[
@@ -237,6 +271,8 @@ EFFECTOR_KINDS = [
      "SOUND", 14),
     ("VOLUME", "Volume", "Acts only on the clones inside a mesh (moves, rotates and scales them)", "MESH_ICOSPHERE", 15),
     ("GROUP", "Group", "One Strength and falloff for the effectors right below it (Effectors setting)", "GROUP", 16),
+    ("REEFFECTOR", "ReEffector", "Where its falloff is, the clones go back to how they were before the effectors above "
+                                 "it (all of them, or the last few): a mask for the stack", "MOD_MASK", 17),
 ]
 
 
@@ -354,6 +390,9 @@ class NMG_Effector(PropertyGroup):
     # Group
     group_size: IntProperty(name="Effectors", default=2, min=1, soft_max=10, update=_changed,
                             description="How many effectors right below this one it controls")
+    # ReEffector
+    re_range: IntProperty(name="Effectors Above", default=0, min=0, soft_max=10, update=_changed,
+                          description="How many effectors right above it it undoes (0 = all of them)")
     falloffs: CollectionProperty(type=NMG_Falloff)
     falloff_index: IntProperty()
 
@@ -548,6 +587,13 @@ class NMG_ObjectSettings(PropertyGroup):
     trail_frames: IntProperty(name="Trail Frames", default=0, min=0, soft_max=60, max=500, update=_trail_changed,
                               description="Adds one curve per clone through its last positions (a motion trail). "
                                           "Read them in Geometry Nodes with Read Clones > Trails. 0 = off")
+    display_mode: EnumProperty(name="Display", items=DISPLAY_MODES, default="FULL", update=_display_changed,
+                               description="How the clones look in the viewport. The render always shows the full "
+                                           "pieces, and Read Clones / Clone Info keep reading the real clones")
+    display_percent: FloatProperty(name="Show", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                   update=_display_changed,
+                                   description="Shows only this share of the clones in the viewport (random, "
+                                               "always the same ones). The render shows all of them")
     source_object: PointerProperty(type=bpy.types.Object, name="Original Object")
     source_collection: PointerProperty(type=bpy.types.Collection, name="Original Collection")
     pieces_collection: PointerProperty(type=bpy.types.Collection, name="Pieces")

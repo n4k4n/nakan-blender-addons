@@ -12,6 +12,7 @@ Ele só grava atributos nas instâncias (nmg_mark, nmg_main, nmg_channel, nmg_id
 nmg_weight): sem o addon, o GN continua funcionando igual.
 """
 import bpy
+import numpy as np
 
 GROUP = "MoGraph Mark"
 READER = "MoGraph Read Clones"
@@ -144,43 +145,49 @@ def upgrade_existing():
     t = bpy.data.node_groups.get(GROUP)
     if t is not None and t.bl_idname == "GeometryNodeTree":
         get_group()
+    # grupos de versões anteriores: refeitos por dentro (as ligações continuam)
+    if bpy.data.node_groups.get(READER) is not None:
+        get_reader()
+    from . import gn_nodes
+    if bpy.data.node_groups.get(gn_nodes.FIELD) is not None:
+        gn_nodes.get_field()
 
 
 
 
-def _reader_upgrade(t):
-    if not any(it.item_type == "SOCKET" and it.in_out == "OUTPUT" and it.name == "Trails" for it in t.interface.items_tree):
-        t.interface.new_socket("Trails", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    sep = next((n for n in t.nodes if n.bl_idname == "GeometryNodeSeparateComponents"), None)
-    go = next((n for n in t.nodes if n.bl_idname == "NodeGroupOutput"), None)
-    if sep is not None and go is not None and "Trails" in go.inputs:
-        t.links.new(sep.outputs["Curve"], go.inputs["Trails"])
-    t["nmg_v"] = 2
+_READER_VERSION = 3
 
 
 def get_reader():
-    """Node group que traz o resultado de um objeto MoGraph para qualquer GN."""
+    """Node group que traz o resultado de um objeto MoGraph para qualquer GN.
+    Versões antigas são refeitas por dentro no mesmo grupo (as ligações dos usuários continuam)."""
     t = bpy.data.node_groups.get(READER)
-    if t is not None and t.bl_idname == "GeometryNodeTree" and t.get("nmg_v", 0) >= 2:
+    if t is not None and t.bl_idname == "GeometryNodeTree" and t.get("nmg_v", 0) >= _READER_VERSION:
         return t
-    if t is not None and t.bl_idname == "GeometryNodeTree":
-        # versão antiga: refaz por dentro mantendo o mesmo grupo (as ligações dos usuários continuam)
-        _reader_upgrade(t)
-        return t
-    t = bpy.data.node_groups.new(READER, "GeometryNodeTree")
+    if t is None or t.bl_idname != "GeometryNodeTree":
+        t = bpy.data.node_groups.new(READER, "GeometryNodeTree")
+    else:
+        t.nodes.clear()
     t.description = ("The result of a Nakan MoGraph object: instances (with color, clone_index, piece_index, Geometry "
                      "Nodes attributes and w_<effector>) or points with rotation/scale")
     io = t.interface
-    s = io.new_socket("MoGraph Object", in_out="INPUT", socket_type="NodeSocketObject")
-    s.description = "The _MoGraph object to read"
-    io.new_socket("Instances", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    io.new_socket("Points", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    s = io.new_socket("Trails", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    s.description = ("One curve per clone through its last positions (set Trail Frames in the MoGraph panel). "
-                     "Point attribute trail_age: 0 = now, 1 = oldest")
+
+    def sock(name, in_out, stype, desc=""):
+        for it in io.items_tree:
+            if getattr(it, "item_type", "") == "SOCKET" and it.in_out == in_out and it.name == name:
+                return it
+        s_ = io.new_socket(name, in_out=in_out, socket_type=stype)
+        s_.description = desc
+        return s_
+    sock("MoGraph Object", "INPUT", "NodeSocketObject", "The _MoGraph object to read")
+    sock("Instances", "OUTPUT", "NodeSocketGeometry")
+    sock("Points", "OUTPUT", "NodeSocketGeometry")
+    sock("Trails", "OUTPUT", "NodeSocketGeometry",
+         "One curve per clone through its last positions (set Trail Frames in the MoGraph panel). "
+         "Point attribute trail_age: 0 = now, 1 = oldest")
     N, L = t.nodes, t.links
     gi = N.new("NodeGroupInput"); gi.location = (-800, 0)
-    go = N.new("NodeGroupOutput"); go.location = (700, 0)
+    go = N.new("NodeGroupOutput"); go.location = (900, 0)
     oi = N.new("GeometryNodeObjectInfo"); oi.location = (-600, 0); oi.transform_space = "RELATIVE"
     L.new(gi.outputs[0], oi.inputs["Object"])
     sep = N.new("GeometryNodeSeparateComponents"); sep.location = (-400, 0)
@@ -193,17 +200,23 @@ def get_reader():
     keep = N.new("GeometryNodeDeleteGeometry"); keep.domain = "INSTANCE"; keep.location = (-200, 0)
     L.new(sep.outputs["Instances"], keep.inputs["Geometry"]); L.new(nb.outputs[0], keep.inputs["Selection"])
     L.new(keep.outputs[0], go.inputs["Instances"])
+    # exibição Box/Points no viewport: o transform verdadeiro do clone está em nmg_xform
+    xf = N.new("GeometryNodeInputNamedAttribute"); xf.data_type = "FLOAT4X4"; xf.location = (-200, -450)
+    xf.inputs["Name"].default_value = "nmg_xform"
+    sit = N.new("GeometryNodeSetInstanceTransform"); sit.location = (0, -150)
+    L.new(keep.outputs[0], sit.inputs["Instances"]); L.new(xf.outputs["Exists"], sit.inputs["Selection"])
+    L.new(xf.outputs["Attribute"], sit.inputs["Transform"])
     s1 = N.new("GeometryNodeStoreNamedAttribute"); s1.data_type = "QUATERNION"; s1.domain = "INSTANCE"
-    s1.inputs["Name"].default_value = "rotation"; s1.location = (0, -150)
-    L.new(keep.outputs[0], s1.inputs["Geometry"])
+    s1.inputs["Name"].default_value = "rotation"; s1.location = (200, -150)
+    L.new(sit.outputs[0], s1.inputs["Geometry"])
     L.new(N.new("GeometryNodeInputInstanceRotation").outputs[0], s1.inputs["Value"])
     s2 = N.new("GeometryNodeStoreNamedAttribute"); s2.data_type = "FLOAT_VECTOR"; s2.domain = "INSTANCE"
-    s2.inputs["Name"].default_value = "scale"; s2.location = (200, -150)
+    s2.inputs["Name"].default_value = "scale"; s2.location = (400, -150)
     L.new(s1.outputs[0], s2.inputs["Geometry"])
     L.new(N.new("GeometryNodeInputInstanceScale").outputs[0], s2.inputs["Value"])
-    i2p = N.new("GeometryNodeInstancesToPoints"); i2p.location = (450, -150)
+    i2p = N.new("GeometryNodeInstancesToPoints"); i2p.location = (600, -150)
     L.new(s2.outputs[0], i2p.inputs["Instances"])
-    rm = N.new("GeometryNodeRemoveAttribute"); rm.location = (600, -150)
+    rm = N.new("GeometryNodeRemoveAttribute"); rm.location = (750, -150)
     try:
         rm.inputs["Pattern Mode"].default_value = "Wildcard"
     except Exception:
@@ -212,7 +225,7 @@ def get_reader():
     L.new(i2p.outputs[0], rm.inputs["Geometry"])
     L.new(rm.outputs[0], go.inputs["Points"])
     L.new(sep.outputs["Curve"], go.inputs["Trails"])
-    t["nmg_v"] = 2
+    t["nmg_v"] = _READER_VERSION
     return t
 
 
@@ -486,6 +499,72 @@ class NMG_OT_add_tracer(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class NMG_OT_add_mospline(bpy.types.Operator):
+    bl_idname = "nakan_mograph.add_mospline"
+    bl_label = "Create MoSpline (Curves From Clones)"
+    bl_description = ("Creates an object where a curve grows out of each clone of this MoGraph (the 'MoGraph MoSpline' "
+                      "node, also in Add > MoGraph in Geometry Nodes). Grow them with End or with a field in Weight")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and ob.nakan_mograph.is_output
+
+    def execute(self, context):
+        from . import gn_nodes, output
+        src = context.object
+        t = bpy.data.node_groups.new(f"{src.name} MoSpline", "GeometryNodeTree")
+        t.is_modifier = True
+        t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+        go = t.nodes.new("NodeGroupOutput"); go.location = (500, 0)
+        rd = t.nodes.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (-250, 0)
+        rd.inputs["MoGraph Object"].default_value = src
+        g = t.nodes.new("GeometryNodeGroup"); g.node_tree = gn_nodes.get_mospline(); g.location = (0, 0)
+        t.links.new(rd.outputs["Points"], g.inputs["Geometry"])     # transforms certos mesmo com Display Box/Points
+        # as entradas do MoSpline aparecem no modificador
+        gi = t.nodes.new("NodeGroupInput"); gi.location = (-500, -200)
+        sa = t.interface.new_socket("Weight Attribute", in_out="INPUT", socket_type="NodeSocketString")
+        sa.description = "Name of a clone attribute used as the weight, e.g. w_plain (an effector's weight). Empty = Weight"
+        for it in g.node_tree.interface.items_tree:
+            if getattr(it, "item_type", "") != "SOCKET" or it.in_out != "INPUT" or it.socket_type == "NodeSocketGeometry":
+                continue
+            ns = t.interface.new_socket(it.name, in_out="INPUT", socket_type=it.socket_type)
+            ns.description = it.description
+            for a in ("default_value", "min_value", "max_value", "subtype"):
+                if hasattr(it, a) and hasattr(ns, a):
+                    try:
+                        setattr(ns, a, getattr(it, a))
+                    except Exception:
+                        pass
+        for it in g.node_tree.interface.items_tree:
+            if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" and it.name in gi.outputs \
+                    and it.socket_type != "NodeSocketGeometry" and it.name != "Weight":
+                t.links.new(gi.outputs[it.name], g.inputs[it.name])
+        na = t.nodes.new("GeometryNodeInputNamedAttribute"); na.data_type = "FLOAT"; na.location = (-250, -350)
+        t.links.new(gi.outputs["Weight Attribute"], na.inputs["Name"])
+        sw = t.nodes.new("GeometryNodeSwitch"); sw.input_type = "FLOAT"; sw.location = (-100, -300)
+        t.links.new(na.outputs["Exists"], sw.inputs["Switch"])
+        t.links.new(gi.outputs["Weight"], sw.inputs["False"]); t.links.new(na.outputs["Attribute"], sw.inputs["True"])
+        t.links.new(sw.outputs[0], g.inputs["Weight"])
+        t.links.new(g.outputs["Curves"], go.inputs[0])
+        cu = bpy.data.curves.new(f"{src.name}_MoSpline", "CURVE")
+        ob = bpy.data.objects.new(f"{src.name}_MoSpline", cu)
+        output.link_helper(src, ob)
+        ob.matrix_world = src.matrix_world
+        mod = ob.modifiers.new("MoSpline", "NODES"); mod.node_group = t
+        r = __import__(__package__ + ".runtime", fromlist=["x"]).peek(src)
+        if r is not None and r.pipeline is not None and len(r.pipeline.clones):
+            c = r.pipeline.clones
+            ln = float(max(np.linalg.norm(c.bbox_max - c.bbox_min) * 0.15, 0.05))
+            for it in t.interface.items_tree:
+                if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" and it.name == "Length":
+                    getattr(mod.properties.inputs, it.identifier).value = ln
+        self.report({"INFO"}, f"'{ob.name}': set Length, Curl, Spiral, Noise and End in the modifier.")
+        return {"FINISHED"}
+
+
 class NMG_OT_add_reader(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_reader"
     bl_label = "Use in Another Geometry Nodes Tree"
@@ -608,13 +687,16 @@ _NODE_KINDS = (
      "MOD_WARP"),
     ("EFFECTOR", "Effector", "Plain, Random, Noise or Step on the instances of this tree, weighted by a field",
      "FORCE_FORCE"),
+    ("MOSPLINE", "MoSpline", "One curve grows out of each instance or point: Length, Curl, Spiral, Noise, Gravity, "
+                             "grown by a weight (field)", "CURVE_PATH"),
 )
 
 
 def _group_for(kind):
     from . import gn_nodes
     return {"MARK": get_group, "READ": get_reader, "TRACER": get_tracer, "INFO": get_info,
-            "NEAREST": get_nearest, "FIELD": gn_nodes.get_field, "EFFECTOR": gn_nodes.get_effector}[kind]()
+            "NEAREST": get_nearest, "FIELD": gn_nodes.get_field, "EFFECTOR": gn_nodes.get_effector,
+            "MOSPLINE": gn_nodes.get_mospline}[kind]()
 
 
 class NMG_OT_add_group_node(bpy.types.Operator):
@@ -669,7 +751,7 @@ def _add_menu(self, context):
         self.layout.menu(NODE_MT_nakan_mograph.bl_idname, icon="MOD_PARTICLE_INSTANCE")
 
 
-classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_group_node, NODE_MT_nakan_mograph)
+classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_mospline, NMG_OT_add_group_node, NODE_MT_nakan_mograph)
 
 
 @bpy.app.handlers.persistent

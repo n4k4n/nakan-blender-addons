@@ -371,7 +371,7 @@ class NMG_OT_bake(bpy.types.Operator):
             pos, rot, scl = runtime.evaluate(ob, warm=True)
             self.P.append(pos); self.R.append(rot); self.S.append(scl)
             self.ID.append(np.asarray(getattr(r.pipeline.clones, "ids", np.arange(len(pos)))).copy())
-            self.A.append({k: np.asarray(v).copy() for k, v in runtime.passthrough(r).items()})
+            self.A.append({k: np.asarray(v).copy() for k, v in runtime.passthrough(r, ob).items()})
             self.I.append(runtime.piece_index(ob).copy())
             lc = r.pipeline.last_color
             self.C.append(np.ones((len(pos), 3)) if lc is None else lc.copy())

@@ -174,7 +174,30 @@ class Pipeline:
         stats = PushStats()
         col = None
         gmult = None; gleft = 0                    # effector Group: multiplica os de baixo
+        snaps = []                                 # estado antes de cada effector (ReEffector volta para ele)
         for idx, e in enumerate(stack):
+            snaps.append((pos, rot, scl, col))
+            if e.kind == "REEFFECTOR":
+                gm = None
+                if gleft > 0:
+                    gm = gmult; gleft -= 1
+                wf = combine(c.rest_pos, list(e.falloffs), ctx) * e.strength
+                if gm is not None:
+                    wf = wf * gm
+                ww = np.clip(wf, 0.0, 1.0)
+                k = idx - int(e.group_size) if int(e.group_size) > 0 else 0
+                tp, tq, ts, tc = snaps[max(k, 0)]
+                if e.affect_pos:
+                    pos = pos + (tp - pos) * ww[:, None]
+                if e.affect_rot:
+                    rot = _slerp(rot, tq, ww)
+                if e.affect_scale:
+                    scl = scl + (ts - scl) * ww[:, None]
+                if e.affect_color and col is not None:
+                    tcol = tc if tc is not None else base_color(c)
+                    col = col + (tcol - col) * ww[:, None]
+                weights.append(wf)
+                continue
             if e.kind == "GROUP":
                 gw = combine(c.rest_pos, list(e.falloffs), ctx) * e.strength
                 gmult, gleft = np.clip(gw, 0.0, None), max(int(e.group_size), 0)

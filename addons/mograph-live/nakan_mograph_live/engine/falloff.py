@@ -21,6 +21,9 @@ Formas (espaço local do Empty; tamanho 1 = tamanho de exibição do Empty):
   RADIAL    "relógio" em volta do Z do Empty: peso 1 do eixo X até Angle (anime 0→360°)
   VERTEX_MAP peso de um vertex group de uma malha (vértice mais perto)
   CURVE     perto de uma curva (Distance) ou a posição ao longo dela (Along, 0→1)
+  TORUS     anel de raio 1 no plano XY do Empty; Ring = espessura (raio do tubo)
+  PAINT     peso pintado com o pincel (paint.py), guardado por ID de clone
+  CAPSULE   cilindro de raio 1 com pontas redondas, parte reta ±Length em Z
 Softness: largura da borda suave (fração do tamanho). Invert. Combinação com os
 falloffs anteriores: ADD, SUBTRACT, MULTIPLY, MIN, MAX.
 Remapeamento por camada (antes de Invert/Peso): Contorno (Smooth, Ease In/Out,
@@ -33,7 +36,7 @@ from .noise import noise3
 from . import formula as _formula
 
 TEMPORAL = ("FREEZE", "DECAY")
-NO_EMPTY = ("INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE", "CASCADE")
+NO_EMPTY = ("INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE", "CASCADE", "PAINT")
 FIELD_DATA = {}      # GEOMETRY: chave → peso por clone (calculado do lado do Blender)
 TEXTURES = {}        # chave → imagem (H, W, 4) float, preenchido pelo lado do Blender
 
@@ -62,6 +65,8 @@ class FalloffSpec:
     cascade_duration: float = 12.0  # CASCADE: frames que cada clone leva de 0 a 1
     cascade_reverse: bool = False   # CASCADE: do último para o primeiro
     angle: float = 3.14159265       # RADIAL: abertura (radianos)
+    ring: float = 0.25              # TORUS: raio do tubo (fração do tamanho)
+    length: float = 1.0             # CAPSULE: meia-altura da parte reta
 
 
 def _smooth(t):
@@ -142,7 +147,7 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             if a.ndim == 2:                       # cor → luminância; vetor → comprimento
                 a = a[:, :3] @ np.array([0.2126, 0.7152, 0.0722]) if a.shape[1] == 4 else np.linalg.norm(a, axis=1)
             w = np.clip(a, 0.0, 1.0)
-    elif f.shape in ("GEOMETRY", "VERTEX_MAP", "CURVE"):
+    elif f.shape in ("GEOMETRY", "VERTEX_MAP", "CURVE", "PAINT"):
         v = FIELD_DATA.get(f.tex_key)
         w = np.asarray(v, dtype=np.float64) if v is not None and len(v) == n else np.zeros(n)
     elif f.shape == "RANDOM":
@@ -180,6 +185,13 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             r = np.sqrt(x * x + y * y)
             inside_h = _edge(np.where(z > 0, z, 1e9), f.softness) * (z > 0)
             w = np.minimum(inside_h, _edge(r / np.maximum(z, 1e-9), f.softness)) * (z > 0)
+        elif f.shape == "TORUS":
+            d = np.sqrt((np.sqrt(x * x + y * y) - 1.0) ** 2 + z * z) / max(float(f.ring), 1e-6)
+            w = _edge(d, f.softness)
+        elif f.shape == "CAPSULE":
+            h = max(float(f.length), 0.0)
+            zc = z - np.clip(z, -h, h)
+            w = _edge(np.sqrt(x * x + y * y + zc * zc), f.softness)
         elif f.shape == "RADIAL":
             a = np.mod(np.arctan2(y, x), 2.0 * np.pi) / (2.0 * np.pi)      # 0→1 a partir do +X, anti-horário
             sweep = float(f.angle) / (2.0 * np.pi)
