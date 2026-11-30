@@ -236,6 +236,32 @@ class NKPATH_OT_smooth_easing(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class NKPATH_OT_reset_easing(bpy.types.Operator):
+    bl_idname = "nkpath.reset_easing"
+    bl_label = "Reset Easing"
+    bl_description = ("Radius back to 1 (natural flow through the point). In Edit Mode with points selected, only "
+                      "those; otherwise the whole path. Frames are kept")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return _active_path(context) is not None
+
+    def execute(self, context):
+        c = _active_path(context)
+        bp = c.data.splines[0].bezier_points
+        n = len(bp)
+        path.ensure_frames(c)
+        r = np.empty(n); bp.foreach_get("radius", r)
+        sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
+        mask = sel if (context.mode == "EDIT_CURVE" and sel.any()) else np.ones(n, bool)
+        bp.foreach_set("radius", np.where(mask, 1.0, r))
+        c.data.update_tag()
+        path.sync(c)
+        self.report({"INFO"}, f"Easing reset on {int(mask.sum())} points.")
+        return {"FINISHED"}
+
+
 class NKPATH_OT_match_timing(bpy.types.Operator):
     bl_idname = "nkpath.match_timing"
     bl_label = "Match Pose Timing"
@@ -668,6 +694,7 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         _proportional_row(layout, context)
         col = layout.column(align=True)
         col.operator("nkpath.smooth_easing", icon="IPO_SINE")
+        col.operator("nkpath.reset_easing", icon="LOOP_BACK")
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
         col.operator("nkpath.match_timing", icon="KEYFRAME")
 
@@ -738,7 +765,7 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
             col.label(text=text, icon=icon)
 
 
-classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_smooth_easing, NKPATH_OT_match_timing,
+classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_smooth_easing, NKPATH_OT_reset_easing, NKPATH_OT_match_timing,
            NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
            NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_bake, NKPATH_PT_options, NKPATH_PT_shortcuts)
 

@@ -13,6 +13,16 @@ from .retime import _selected_and_dist
 from . import core
 
 
+_log = []      # last invocations, for troubleshooting from outside
+
+
+def _note(**kw):
+    import time
+    kw["t"] = time.strftime("%H:%M:%S")
+    _log.append(kw)
+    del _log[:-20]
+
+
 class NKPATH_OT_ease(bpy.types.Operator):
     bl_idname = "nkpath.ease"
     bl_label = "Scale Easing"
@@ -40,7 +50,11 @@ class NKPATH_OT_ease(bpy.types.Operator):
 
     def _apply(self, context):
         f = max(float(self.factor), 0.0)
-        r = np.maximum(self.r0 * (1.0 + self.w * (f - 1.0)), 0.01)
+        # radius 0/negative means "natural" (1); below MIN_EASE nothing changes on screen,
+        # so scaling starts from there and never sinks into a range where Alt+S looks dead
+        base = np.where(self.r0 <= 0.0, 1.0, np.maximum(self.r0, core.MIN_EASE))
+        r = np.maximum(base * (1.0 + self.w * (f - 1.0)), core.MIN_EASE)
+        r = np.where(self.w > 0, r, self.r0)
         self.sp.bezier_points.foreach_set("radius", r)
         self.cob.data.update_tag()
         path.sync(self.cob)
@@ -67,14 +81,19 @@ class NKPATH_OT_ease(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.cob = context.active_object
+        try:
+            self.cob.update_from_editmode()     # read the selection as it is right now
+        except Exception:
+            pass
         self.sp = self.cob.data.splines[0]
         bp = self.sp.bezier_points
         n = len(bp)
         self.r0 = np.empty(n); bp.foreach_get("radius", self.r0)
         sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
+        _note(event="invoke", selected=[int(i) for i in np.nonzero(sel)[0]], radius=[round(float(x), 3) for x in self.r0[sel]])
         if not sel.any():
-            self.report({"WARNING"}, "Select the points to ease.")
-            return {"CANCELLED"}
+            # nothing selected as control point (e.g. only handles): let Blender's own Alt+S run
+            return {"PASS_THROUGH"}
         path.ensure_frames(self.cob)
         co = np.empty(n * 3); bp.foreach_get("co", co); co = co.reshape(-1, 3)
         M = np.array(self.cob.matrix_world)
@@ -119,8 +138,10 @@ class NKPATH_OT_ease(bpy.types.Operator):
             self._apply(context); self._header(context)
         elif event.type in {"LEFTMOUSE", "RET", "NUMPAD_ENTER"} and event.value == "PRESS":
             context.area.header_text_set(None)
+            _note(event="confirm", factor=round(float(self.factor), 3))
             return {"FINISHED"}
         elif event.type in {"RIGHTMOUSE", "ESC"} and event.value == "PRESS":
+            _note(event="cancel", key=event.type)
             self.sp.bezier_points.foreach_set("radius", self.r0)
             self.cob.data.update_tag()
             path.sync(self.cob)

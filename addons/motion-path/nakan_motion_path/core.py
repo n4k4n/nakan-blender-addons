@@ -145,6 +145,9 @@ def timing(P, HL, HR, radii, start, end, offsets=None, ripple=True, base=None):
     return frames, out, D, tan
 
 
+MIN_EASE = 0.25      # below this a point already passes as fast as it can (no visible change)
+
+
 def vertex_speeds(S, D, radii):
     """Speed the object has when it passes each point. Radius 1 = the natural flowing speed
     (blend of the two stretches around the point, like an auto keyframe); bigger radius =
@@ -157,7 +160,9 @@ def vertex_speeds(S, D, radii):
     u[-1] = L[-1] / dt[-1]
     if K > 2:
         u[1:-1] = (L[:-1] + L[1:]) / (dt[:-1] + dt[1:])
-    return u / np.maximum(np.asarray(radii, float), 1e-3)
+    r = np.asarray(radii, float)
+    r = np.where(r <= 0.0, 1.0, np.maximum(r, MIN_EASE))        # 0 or negative = not set = natural
+    return u / r
 
 
 def _ease_positions(pos, vidx, D, radii, frames):
@@ -600,7 +605,7 @@ def smooth_easing(P, HL, HR, frames, radii, strength=0.3, movable=None, offsets=
     mov = np.ones(K, bool) if movable is None else np.asarray(movable, bool)
     idx = np.nonzero(mov)[0]
     lam = 2.0 * float(np.clip(strength, 0.0, 1.0)) ** 2     # 0.3 → 0.18: radii stay ~0.1–3
-    lo, hi = np.log(0.05), np.log(50.0)
+    lo, hi = np.log(MIN_EASE), np.log(50.0)
 
     def residual(x):
         r = radii.copy(); r[idx] = np.exp(x)
@@ -610,13 +615,13 @@ def smooth_easing(P, HL, HR, frames, radii, strength=0.3, movable=None, offsets=
         return np.r_[np.diff(v) / m, np.sqrt(lam) * np.diff(lr)]
 
     def cost(r):
-        x = np.log(np.clip(r[idx], 0.05, 50.0))
+        x = np.log(np.clip(r[idx], MIN_EASE, 50.0))
         return float(np.sum(residual(x) ** 2))
 
     # start from the better of: what you have, and all radii at 1
     start = [radii.copy(), np.where(mov, 1.0, radii)]
     best = min(start, key=cost)
-    x = np.log(np.clip(best[idx], 0.05, 50.0))
+    x = np.log(np.clip(best[idx], MIN_EASE, 50.0))
     f = residual(x)
     mu = 1e-2
     eps = 1e-3

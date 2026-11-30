@@ -78,6 +78,10 @@ class NKPATH_OT_retime(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.cob = context.active_object
+        try:
+            self.cob.update_from_editmode()     # read the selection as it is right now
+        except Exception:
+            pass
         self.sp = self.cob.data.splines[0]
         n = len(self.sp.bezier_points)
         self.t0 = np.empty(n); self.sp.bezier_points.foreach_get("tilt", self.t0)
