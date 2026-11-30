@@ -20,6 +20,12 @@ def _resync(self, context):
         path.sync(ob)
 
 
+def _along_changed(self, context):
+    ob = self.id_data
+    if context.mode == "EDIT_CURVE" and context.active_object == ob:
+        context.scene.tool_settings.use_proportional_connected = self.along_path
+
+
 def _frames_changed(self, context):
     if self.frame_end <= self.frame_start:
         return
@@ -57,6 +63,9 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     bake_merge: IntProperty(name="Merge Frames", default=4, min=0, soft_max=24,
                             description=("Keys of X, Y and Z closer than this many frames are put on the same frame, "
                                          "so they line up in the Graph Editor. 0 = each channel on its own"))
+    along_path: BoolProperty(name="Along the Path", default=True, update=_along_changed,
+                             description=("Proportional editing (Alt+S and Ctrl+T) reaches the neighbour points in "
+                                          "order along the path, not the nearest points in space. Only on motion paths"))
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
@@ -470,13 +479,14 @@ def _parent_label(ob, bone):
 
 def _proportional_row(layout, context):
     """Proportional editing that follows the path (neighbours in order, not the nearest
-    points in space). It's Blender's Connected Only, used by Alt+S and by Ctrl+T."""
+    points in space). Stored on the path; in Edit Mode it drives Blender's Connected Only."""
     ts = context.scene.tool_settings
+    s = _active_path(context).nkpath
     row = layout.row(align=True)
     row.prop(ts, "use_proportional_edit", text="", icon="PROP_ON" if ts.use_proportional_edit else "PROP_OFF")
     sub = row.row(align=True)
     sub.active = ts.use_proportional_edit
-    sub.prop(ts, "use_proportional_connected", text="Along the Path", toggle=True, icon="CON_FOLLOWPATH")
+    sub.prop(s, "along_path", toggle=True, icon="CON_FOLLOWPATH")
 
 
 class NKPATH_PT_main(bpy.types.Panel):

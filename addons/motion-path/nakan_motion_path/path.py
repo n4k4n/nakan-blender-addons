@@ -246,10 +246,35 @@ def path_objects():
             yield ob
 
 
+_edit = {"on": False, "prev": False, "name": ""}
+
+
+def track_edit_mode():
+    """While a motion path is in Edit Mode, Blender's Connected Only follows the path's
+    Along the Path option (so Alt+S reaches neighbours in order). Leaving Edit Mode puts
+    the previous setting back, so other curves and meshes are not affected."""
+    try:
+        ctx = bpy.context
+        ob = ctx.active_object
+        ts = ctx.scene.tool_settings
+        editing = (ob is not None and ob.type == "CURVE" and ob.nkpath.is_path and ctx.mode == "EDIT_CURVE")
+    except (AttributeError, ReferenceError):
+        return
+    if editing and not _edit["on"]:
+        _edit.update(on=True, prev=ts.use_proportional_connected, name=ob.name)
+        if ts.use_proportional_connected != ob.nkpath.along_path:
+            ts.use_proportional_connected = ob.nkpath.along_path
+    elif not editing and _edit["on"]:
+        _edit["on"] = False
+        if ts.use_proportional_connected != _edit["prev"]:
+            ts.use_proportional_connected = _edit["prev"]
+
+
 def on_depsgraph_update(scene, depsgraph):
     """Live: editing the curve (or moving it) rewrites the animation."""
     if _busy:
         return
+    track_edit_mode()
     changed_curves = set()
     changed_objects = set()
     for u in depsgraph.updates:

@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_motion_path"
-version = "1.5.2"
+version = "1.5.3"
 name = "Nakan Motion Path"
 tagline = "Editable motion path as a curve, with easing by point radius"
 maintainer = "Nakan Art"

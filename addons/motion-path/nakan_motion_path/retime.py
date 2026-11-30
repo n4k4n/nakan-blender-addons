@@ -47,7 +47,7 @@ class NKPATH_OT_retime(bpy.types.Operator):
 
     def _weights(self, context):
         ts = context.scene.tool_settings
-        sel, d = _selected_and_dist(self.cob, ts.use_proportional_connected)
+        sel, d = _selected_and_dist(self.cob, self.cob.nkpath.along_path)
         if ts.use_proportional_edit:
             w = core.falloff_weight(d, ts.proportional_size, ts.proportional_edit_falloff)
             w[sel] = 1.0
@@ -70,7 +70,7 @@ class NKPATH_OT_retime(bpy.types.Operator):
     def _header(self, context):
         ts = context.scene.tool_settings
         typed = f"  [{self.typed}]" if self.typed else ""
-        prop = (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if ts.use_proportional_connected else "")
+        prop = (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if self.cob.nkpath.along_path else "")
                 if ts.use_proportional_edit else "")
         mode = "Ripple" if self.cob.nkpath.retime_mode == "RIPPLE" else "Local"
         context.area.header_text_set(f"Time shift: {self.delta:+.1f} frames{typed}   ({mode}){prop}"
