@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 — Fix
+- Push Apart with a falloff: clones the falloff leaves now go back to rest. Before, once pushed they
+  stayed pushed wherever the falloff went.
+
 ## 1.2.0 — Faster stack, native GN nodes, trails
 ### Performance
 - Plain, Random, Noise, Step, Formula, Time, Shader and Sound apply in one compiled pass (no temporary

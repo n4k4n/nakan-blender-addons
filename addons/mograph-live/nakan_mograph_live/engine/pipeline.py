@@ -82,7 +82,9 @@ class Pipeline:
             return st
         self.hist = {f: remap_state(v) for f, v in old.hist.items()}
         self.dyn_hist = {}
-        self._prev = {k: (np.nan_to_num(remap(v[0])), v[1]) for k, v in old._prev.items()
+        self._prev = {k: (np.nan_to_num(remap(v[0])), v[1],
+                          None if len(v) < 3 or v[2] is None else np.nan_to_num(remap(v[2])))
+                      for k, v in old._prev.items()
                       if isinstance(v[0], np.ndarray) and v[0].shape[0] == n_old}
 
     def reset_history(self):
@@ -116,6 +118,17 @@ class Pipeline:
                 pd = prev[1] or 0.0
                 s = min(1.0, pp.distance / pd) if pd > 1e-9 else 1.0
                 init = prev[0] * s
+                # falloff: onde o peso caiu, o deslocamento anterior cai junto (o solver só afasta e os
+                # clones de peso 0 ficam parados, então sem isso o empurrão ficava para sempre)
+                if dist_w is not None:
+                    wp = prev[2] if len(prev) > 2 and prev[2] is not None and len(prev[2]) == len(dist_w) else None
+                    wn = np.clip(dist_w, 0.0, 1.0)
+                    if wp is None:
+                        ratio = wn
+                    else:
+                        wp = np.clip(wp, 0.0, 1.0)
+                        ratio = np.where(wp > 1e-6, np.minimum(wn / np.maximum(wp, 1e-6), 1.0), wn)
+                    init = init * ratio[:, None]
             r_eff = c.radius * (np.abs(scl).max(axis=1) / np.maximum(np.abs(c.rest_scale).max(axis=1), 1e-12))
             new_pos, stats = push_apart(pos, rot, scl, r_eff, c.piece_index, c.hulls, pp, time_budget,
                                         init_offset=init, project=project, use_numba=use_numba,
@@ -127,7 +140,7 @@ class Pipeline:
                     new_pos = project(new_pos)
             elif not use_warm and not stats.budget_hit:
                 self._cache[("push", idx)] = (key, (new_pos, stats))
-        self._prev[idx] = (new_pos - pos, pp.distance)
+        self._prev[idx] = (new_pos - pos, pp.distance, None if dist_w is None else np.asarray(dist_w).copy())
         w = dist_w if dist_w is not None else np.ones(len(c))
         return new_pos, rot, stats, w
 
