@@ -419,7 +419,7 @@ def bake(cob, tol, merge):
     return counts
 
 
-def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_handles=True):
+def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_handles=True, keep_points=False):
     """Make the path flow: points move toward their neighbours and the handles get round.
     Every point keeps passing on its frame (radii are refit) and Ctrl+T shifts are kept."""
     sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
@@ -435,8 +435,18 @@ def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_hand
     movable = sel if (only_selected and sel[1:-1].any()) else None
     # frame of each point without the time shifts: what the radii must keep
     base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
-    P2 = core.fair_points(P, strength, iterations, movable)
-    if round_handles:
+    if keep_points:
+        P2 = P
+        HLn, HRn = core.natural_handles(P)
+        HL2, HR2 = core.blend_handles(P, HL, HR, HLn, HRn, min(max(strength, 0.0), 1.0))
+        if movable is not None:
+            HL2 = np.where(movable[:, None], HL2, HL)
+            HR2 = np.where(movable[:, None], HR2, HR)
+    else:
+        P2 = core.fair_points(P, strength, iterations, movable)
+    if keep_points:
+        pass                                  # handles already set above
+    elif round_handles:
         HL2, HR2 = core.smooth_handles(P2, 1.0)
         if movable is not None:
             touch = movable.copy()
@@ -463,4 +473,6 @@ def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_hand
         _busy = False
     if can_drive(cob):
         sync(cob)
+    if keep_points:
+        return int(n if movable is None else movable.sum())
     return int(n - 2 if movable is None else movable[1:-1].sum())

@@ -7,7 +7,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 ## Features
 
 - **Curve from movement.** Samples the world position of the active object or pose bone and fits a smooth Bezier curve through your rough poses: one point per location key, or automatic points where the motion bends.
-- **Smooth Path.** Rough poses make a wobbly path. Smooth Path rounds it off: points move toward their neighbours (without shrinking the path) and the handles get round, while every point keeps its frame and your time shifts stay. In Edit Mode it smooths only the selected points. It's also an option when you create the path.
+- **Smooth Path.** Rough poses make a wobbly path. **Smooth Handles** keeps every point exactly where you placed it (handy when the points are set by the camera framing) and turns the handles into the smoothest curve through them. **Smooth Points + Handles** also pulls the points toward their neighbours, for very rough poses. Either way, every point keeps its frame and your time shifts stay. In Edit Mode, only the selected points.
 - **The curve drives the animation.** Moving points and handles in Edit Mode rewrites its location keys live. You can move the whole curve too.
 - **Easing by radius.** Alt+S on a point: a bigger radius slows the object down near that point and speeds up the rest, so the total duration stays the same. **Even Speed** puts every radius back to 1.
 - **Shift points in time.** Ctrl+T drags points earlier or later on the timeline (Ctrl snaps to whole frames, or type a number). In **Ripple** mode the points after it move too; in **Local** mode only that point moves. Bumping into a neighbor pushes it.
@@ -25,7 +25,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 1. Animate the object (or pose bone) roughly with a few location keys: where it should be, more or less, on each frame.
 2. Select it (for a bone, select it in Pose Mode) and open the **Motion Path** tab in the sidebar (N).
 3. Click **Create Motion Path**. Choose the frame range and whether points come from your keys or are placed automatically. If it has a parent, the curve is parented to it too, so the path travels with the parent.
-4. Rough poses? In **Shape**, press **Smooth Path** and adjust Strength and Passes in the operator panel at the bottom left. In Edit Mode, only the selected points are smoothed.
+4. Rough poses? In **Shape**, press **Smooth Handles (keep points)** to round the curve without moving any point, or **Smooth Points + Handles** to also even out the points. Adjust Strength in the operator panel at the bottom left. In Edit Mode, only the selected points are smoothed.
 5. Select the new curve and press Tab. Move points and handles: the animation updates.
 6. Select a point and press **Alt+S** to scale its radius. Bigger = slower around that point.
 7. Press **Ctrl+T** on a point to shift it in time: drag left or right, or type a number (Ctrl+T, 10, Enter = 10 frames later). Press **O** for proportional editing and use the mouse wheel for its size.

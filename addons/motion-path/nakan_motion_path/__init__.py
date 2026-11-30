@@ -83,7 +83,7 @@ class NKPATH_OT_create(bpy.types.Operator):
                           description="Automatic points: smaller = more points, closer to the movement")
     smooth: FloatProperty(name="Handle Length", default=1.0, min=0.0, soft_max=2.0,
                           description="Handle length: 0 = straight lines between poses, 1 = smooth")
-    path_smoothing: FloatProperty(name="Smooth Path", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+    path_smoothing: FloatProperty(name="Smooth Points", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
                                   description=("Round off rough poses: points move toward their neighbours "
                                                "(the timing stays). You can also do it later with Smooth Path"))
     follow_parent: BoolProperty(name="Follow Parent", default=True,
@@ -335,10 +335,15 @@ class NKPATH_OT_relink(bpy.types.Operator):
 class NKPATH_OT_smooth(bpy.types.Operator):
     bl_idname = "nkpath.smooth"
     bl_label = "Smooth Path"
-    bl_description = ("Make the path flow: points move toward their neighbours and the handles get round. "
-                      "Every point keeps its frame and your time shifts stay. In Edit Mode with points "
-                      "selected, only those points are smoothed")
+    bl_description = ("Make the path flow. Handles Only keeps every point where you placed it and makes the "
+                      "smoothest curve through them; Points + Handles also moves the points. Every point keeps its "
+                      "frame and your time shifts stay. In Edit Mode, only the selected points")
     bl_options = {"REGISTER", "UNDO"}
+
+    mode: EnumProperty(name="Smooth", default="HANDLES", items=[
+        ("HANDLES", "Handles Only", "Points stay exactly where they are; only the handles change (direction and length)"),
+        ("POINTS", "Points + Handles", "Points also move toward their neighbours, for very rough poses"),
+    ])
 
     strength: FloatProperty(name="Strength", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
                             description="How much each pass pulls the points toward their neighbours")
@@ -346,6 +351,14 @@ class NKPATH_OT_smooth(bpy.types.Operator):
                             description="More passes = rounder path")
     round_handles: BoolProperty(name="Round Handles", default=True,
                                 description="Recalculate the handles so the curve flows through the points")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "mode", expand=True)
+        layout.prop(self, "strength")
+        if self.mode == "POINTS":
+            layout.prop(self, "iterations")
+            layout.prop(self, "round_handles")
 
     @classmethod
     def poll(cls, context):
@@ -358,14 +371,17 @@ class NKPATH_OT_smooth(bpy.types.Operator):
             bpy.ops.object.mode_set(mode="OBJECT")
         try:
             n = path.smooth_path(c, self.strength, self.iterations, only_selected=was_edit,
-                                 round_handles=self.round_handles)
+                                 round_handles=self.round_handles, keep_points=self.mode == "HANDLES")
         finally:
             if was_edit:
                 bpy.ops.object.mode_set(mode="EDIT")
         if not n:
-            self.report({"WARNING"}, "Nothing to smooth: the path needs at least 3 points.")
+            self.report({"WARNING"}, "Nothing to smooth: the path needs at least 3 points (or select some).")
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Smoothed {n} points. Timing kept.")
+        if self.mode == "HANDLES":
+            self.report({"INFO"}, f"Smoothed the handles of {n} points. Points and timing kept.")
+        else:
+            self.report({"INFO"}, f"Smoothed {n} points. Timing kept.")
         return {"FINISHED"}
 
 
@@ -554,9 +570,12 @@ class NKPATH_PT_shape(_PathSub, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         _wrap(layout, context, "Rough poses? Smooth Path rounds the path and keeps the timing.", "SMOOTHCURVE")
-        row = layout.row()
-        row.scale_y = 1.2
-        row.operator("nkpath.smooth", icon="MOD_SMOOTH")
+        col = layout.column(align=True)
+        col.scale_y = 1.2
+        op = col.operator("nkpath.smooth", text="Smooth Handles (keep points)", icon="HANDLE_AUTO")
+        op.mode = "HANDLES"
+        op = col.operator("nkpath.smooth", text="Smooth Points + Handles", icon="MOD_SMOOTH")
+        op.mode = "POINTS"
         if context.mode == "EDIT_CURVE":
             _wrap(layout, context, "Only the selected points are smoothed.")
 

@@ -471,3 +471,52 @@ def fair_points(P, strength=0.5, iterations=4, movable=None):
             L[1:-1] = 0.5 * (P[:-2] + P[2:]) - P[1:-1]
             P = P + w * L * mov[:, None]
     return P
+
+
+def natural_handles(P):
+    """Handles of the smoothest curve through the points without moving them: a natural
+    cubic spline (no sudden change of curvature at any point), chord-length spaced,
+    written as aligned Bezier handles."""
+    P = np.asarray(P, float)
+    K = len(P)
+    if K < 3:
+        return smooth_handles(P, 1.0)
+    h = np.maximum(np.linalg.norm(np.diff(P, axis=0), axis=1), 1e-9)
+    # tridiagonal system for the second derivatives M (natural ends: M0 = Mn = 0)
+    A = np.zeros((K, K)); B = np.zeros((K, 3))
+    A[0, 0] = A[-1, -1] = 1.0
+    for i in range(1, K - 1):
+        A[i, i - 1] = h[i - 1]; A[i, i] = 2 * (h[i - 1] + h[i]); A[i, i + 1] = h[i]
+        B[i] = 6 * ((P[i + 1] - P[i]) / h[i] - (P[i] - P[i - 1]) / h[i - 1])
+    M = np.linalg.solve(A, B)
+    HL = P.copy(); HR = P.copy()
+    for i in range(K - 1):
+        d0 = (P[i + 1] - P[i]) / h[i] - h[i] * (2 * M[i] + M[i + 1]) / 6
+        d1 = (P[i + 1] - P[i]) / h[i] + h[i] * (M[i] + 2 * M[i + 1]) / 6
+        HR[i] = P[i] + d0 * h[i] / 3
+        HL[i + 1] = P[i + 1] - d1 * h[i] / 3
+    HL[0] = P[0] - (HR[0] - P[0])
+    HR[-1] = P[-1] + (P[-1] - HL[-1])
+    return HL, HR
+
+
+def blend_handles(P, HL, HR, HL2, HR2, t):
+    """Go `t` of the way from one set of handles to another, keeping each point's two
+    handles aligned (direction and length blended, not the handle tips)."""
+    P = np.asarray(P, float)
+    outL, outR = HL.copy(), HR.copy()
+    for k in range(len(P)):
+        a = HR[k] - P[k] if np.linalg.norm(HR[k] - P[k]) > 1e-12 else P[k] - HL[k]
+        b = HR2[k] - P[k] if np.linalg.norm(HR2[k] - P[k]) > 1e-12 else P[k] - HL2[k]
+        na, nb = np.linalg.norm(a), np.linalg.norm(b)
+        if na < 1e-12 or nb < 1e-12:
+            outL[k] = HL[k] + t * (HL2[k] - HL[k]); outR[k] = HR[k] + t * (HR2[k] - HR[k])
+            continue
+        d = (1 - t) * a / na + t * b / nb
+        nd = np.linalg.norm(d)
+        d = d / nd if nd > 1e-9 else b / nb
+        lr = (1 - t) * np.linalg.norm(HR[k] - P[k]) + t * np.linalg.norm(HR2[k] - P[k])
+        ll = (1 - t) * np.linalg.norm(HL[k] - P[k]) + t * np.linalg.norm(HL2[k] - P[k])
+        outR[k] = P[k] + d * lr
+        outL[k] = P[k] - d * ll
+    return outL, outR
