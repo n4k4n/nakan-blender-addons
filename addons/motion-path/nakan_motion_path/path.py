@@ -319,8 +319,12 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
     if np.linalg.norm(samples.max(0) - samples.min(0)) < 1e-6:
         p0 = anim.world_pos(ob, bone)
         return create_default(context, ob, bone, start, end, p0, follow)
+    linked = follow or not anim.has_parent(ob, bone)
+    # a world trace of a parented target moves mostly because of the parent: its own keys
+    # don't describe that movement, so its points are placed where the movement bends
+    exact = (not linked) or control == "AUTO"
     idx = None
-    if control == "KEYS":
+    if control == "KEYS" and linked:
         ks = anim.key_frames(ob, bone, start, end)
         if len(ks) >= 2:
             idx = sorted(set([0, len(frames) - 1] + [k - start for k in ks]))
@@ -338,20 +342,33 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
     idx = keep
     if len(idx) < 2:
         return None, False, 0
-    linked = follow or not anim.has_parent(ob, bone)
-    # timing: radius por vértice; se um trecho não fecha (rápido-lento-rápido extremo),
-    # ganha um ponto intermediário da própria animação rough e o ajuste é refeito
-    for _ in range(12):
+    ext = float(np.linalg.norm(samples.max(0) - samples.min(0))) or 1.0
+    shape_tol = ext * 0.004 * max(detail, 1e-3)   # the curve passes through the movement
+    time_tol = ext * 0.05 * max(detail, 1e-3)     # each frame lands close to where it was
+    # radius per point so each point is reached on its frame. If a stretch doesn't close
+    # (extreme fast-slow-fast), it gets an in-between point from the movement itself and the
+    # fit is redone. For traces and automatic points, every frame must also sit on the
+    # movement (shape and timing), not only the points.
+    for _ in range(60):
         P = samples[idx]
         HL, HR = core.smooth_handles(P, smooth)
         key_times = frames[idx].astype(float)
-        if not linked:
-            radii = np.ones(len(P))
-            break
         radii = core.fit_radii(P, HL, HR, key_times)
-        _f, _p, vf, _t = core.timing(P, HL, HR, radii, start, end)
+        _f, pos, vf, _t = core.timing(P, HL, HR, radii, start, end)
         err = np.abs(vf - key_times)
-        if err.max() <= 0.15:
+        if exact and len(pos) == len(samples):
+            dense_pos = core.dense(P, HL, HR, 32)[0]
+            shape = np.min(np.linalg.norm(samples[:, None, :] - dense_pos[None, :, :], axis=2), axis=1)
+            along = np.linalg.norm(pos - samples, axis=1)
+            k = int(np.argmax(shape))
+            if shape[k] <= shape_tol:
+                k = int(np.argmax(along))
+                if along[k] <= time_tol:
+                    k = -1
+            if k >= 0 and k not in idx:
+                idx = sorted(set(idx + [k]))
+                continue
+        if err.max() <= (0.5 if exact else 0.15):
             break
         k = int(np.argmax(err))
         # o trecho vizinho mais longo em frames recebe o ponto do meio
