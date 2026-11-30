@@ -86,7 +86,15 @@ def adopt_curve(cob):
     s = cob.nkpath
     s.is_path = True
     s.linked = False
+    s.bake_tolerance = default_tolerance(P @ np.array(cob.matrix_world)[:3, :3].T)
     return notes
+
+
+def default_tolerance(P):
+    """Bake tolerance that suits the size of the path (0.3% of it)."""
+    P = np.asarray(P, float)
+    ext = float(np.linalg.norm(P.max(0) - P.min(0))) if len(P) else 1.0
+    return float(max(1e-4, round(ext * 0.003, 4)))
 
 
 def evaluate(cob):
@@ -279,6 +287,7 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
     s.bone = bone
     s.frame_start, s.frame_end = int(start), int(end)
     s.key_times = ",".join(str(int(t)) for t in key_times)
+    s.bake_tolerance = default_tolerance(P)
     s.linked = linked
     if follow:
         context.view_layer.update()
@@ -388,14 +397,15 @@ def bake(cob, tol, merge):
     res = evaluate(cob)
     if res is None:
         return None
-    frames, pos, _vf, _t = res
+    frames, pos, vf, _t = res
     f0 = int(round(frames[0]))
     full = np.arange(f0, int(round(frames[-1])) + 1)
     # one value per whole frame (the path gives one per frame already)
     pos = np.array([np.interp(full, frames, pos[:, i]) for i in range(3)]).T
     vals = anim.world_to_local(s.target, s.bone, pos)
     # tolerance is a distance: split it over the three channels
-    fits = core.smart_bake(vals, tol / np.sqrt(3.0), merge)
+    corners = core.path_corners(pos, np.asarray(vf, float) - f0)
+    fits = core.smart_bake(vals, tol / np.sqrt(3.0), merge, forced_corners=corners)
     lo, hi = int(full[0]), int(full[-1])
     if s.written_end > s.written_start:
         lo, hi = min(lo, s.written_start), max(hi, s.written_end)

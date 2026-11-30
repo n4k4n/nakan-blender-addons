@@ -346,7 +346,31 @@ def _cluster(frames_by_channel, merge, fixed):
     return [sorted(s) for s in out]
 
 
-def smart_bake(V, tol, merge=0, max_iter=400):
+def path_corners(pos, vertex_index, speed_ratio=1.15, angle_deg=10.0):
+    """Indices (from the path's vertices) where the movement turns sharply or the speed
+    jumps, e.g. after a Ctrl+T time shift or at a broken handle."""
+    pos = np.asarray(pos, float)
+    out = set()
+    n = len(pos)
+    for k in vertex_index:
+        k = int(round(k))
+        if k < 2 or k > n - 3:
+            continue
+        a = pos[k] - pos[k - 1]; b = pos[k + 1] - pos[k]
+        a2 = pos[k - 1] - pos[k - 2]; b2 = pos[k + 2] - pos[k + 1]
+        la, lb = np.linalg.norm(a), np.linalg.norm(b)
+        if la < 1e-9 or lb < 1e-9:
+            continue
+        # compare the jump at the vertex with the normal change one frame away
+        r = max(la, lb) / min(la, lb)
+        r_ref = max(np.linalg.norm(a2), la) / max(min(np.linalg.norm(a2), la), 1e-9)
+        cosang = float(np.clip(a @ b / (la * lb), -1, 1))
+        if r > speed_ratio * r_ref or np.degrees(np.arccos(cosang)) > angle_deg:
+            out.add(k)
+    return out
+
+
+def smart_bake(V, tol, merge=0, max_iter=400, forced_corners=()):
     """V: (N, C) values per frame. Returns per channel (keys, left slopes, right slopes)
     with the fewest keys that keep every frame within `tol`. Keys of different channels
     closer than `merge` frames are put on the same frame."""
@@ -355,6 +379,9 @@ def smart_bake(V, tol, merge=0, max_iter=400):
     if N < 2:
         return [([0], np.zeros(1), np.zeros(1)) for _ in range(C)]
     corners = [corner_flags(V[:, c]) for c in range(C)]
+    for k in forced_corners:
+        for c in range(C):
+            corners[c][k] = True
     fixed = {0, N - 1}
 
     def refine(c, keys, snap_to=(), do_prune=True):
