@@ -3,7 +3,7 @@ import bpy
 import numpy as np
 from bpy.props import EnumProperty, IntProperty, StringProperty
 
-from . import runtime
+from . import output, runtime
 from .props import EFFECTOR_KINDS, FALLOFF_SHAPES
 
 EMPTY_DISPLAY = {"SPHERE": "SPHERE", "BOX": "CUBE", "CYLINDER": "CIRCLE", "CONE": "CONE",
@@ -41,8 +41,8 @@ def _owner(s, target):
 
 class NMG_OT_effector_add(bpy.types.Operator):
     bl_idname = "nakan_mograph.effector_add"
-    bl_label = "Adicionar effector"
-    bl_description = "Adiciona um effector no fim da pilha"
+    bl_label = "Add Effector"
+    bl_description = "Adds an effector at the end of the stack"
     bl_options = {"REGISTER", "UNDO"}
     kind: EnumProperty(items=EFFECTOR_KINDS)
 
@@ -69,17 +69,17 @@ class NMG_OT_effector_add(bpy.types.Operator):
             e.position = (0, 0, 0)
         elif self.kind == "TARGET":
             c, size = _clones_center_size(ob)
-            t = bpy.data.objects.new(f"{ob.name} Alvo", None)
+            t = bpy.data.objects.new(f"{ob.name} Target", None)
             t.empty_display_type = "SPHERE"; t.empty_display_size = size * 0.15
             t.location = (c[0], c[1], c[2] + size * 1.5)
-            (ob.users_collection[0] if ob.users_collection else context.scene.collection).objects.link(t)
+            output.link_helper(ob, t)
             e.target = t
         elif self.kind == "SHADER":
             c, size = _clones_center_size(ob)
-            t = bpy.data.objects.new(f"{ob.name} Projeção", None)
+            t = bpy.data.objects.new(f"{ob.name} Projection", None)
             t.empty_display_type = "IMAGE"; t.empty_display_size = size * 1.2
             t.location = (c[0], c[1], c[2] + size * 0.6)
-            (ob.users_collection[0] if ob.users_collection else context.scene.collection).objects.link(t)
+            output.link_helper(ob, t)
             e.target = t
             e.position = (0.0, 0.0, size * 0.3)
         elif self.kind == "FORMULA":
@@ -93,7 +93,7 @@ class NMG_OT_effector_add(bpy.types.Operator):
 
 class NMG_OT_effector_remove(bpy.types.Operator):
     bl_idname = "nakan_mograph.effector_remove"
-    bl_label = "Remover effector"
+    bl_label = "Remove Effector"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -114,10 +114,10 @@ class NMG_OT_effector_remove(bpy.types.Operator):
 
 class NMG_OT_effector_move(bpy.types.Operator):
     bl_idname = "nakan_mograph.effector_move"
-    bl_label = "Mover effector"
-    bl_description = "Muda a ordem na pilha (a ordem importa)"
+    bl_label = "Move Effector"
+    bl_description = "Changes the order in the stack (the order matters)"
     bl_options = {"REGISTER", "UNDO"}
-    direction: EnumProperty(items=[("UP", "Subir", ""), ("DOWN", "Descer", "")])
+    direction: EnumProperty(items=[("UP", "Up", ""), ("DOWN", "Down", "")])
 
     @classmethod
     def poll(cls, context):
@@ -146,8 +146,8 @@ class NMG_OT_effector_move(bpy.types.Operator):
 
 class NMG_OT_falloff_add(bpy.types.Operator):
     bl_idname = "nakan_mograph.falloff_add"
-    bl_label = "Adicionar falloff"
-    bl_description = "Adiciona um falloff. Formas com área criam um Empty para mover/escalar/animar no viewport"
+    bl_label = "Add Falloff"
+    bl_description = "Adds a falloff. Shapes with an area create an Empty to move, scale and animate in the viewport"
     bl_options = {"REGISTER", "UNDO"}
     shape: EnumProperty(items=FALLOFF_SHAPES)
     target: StringProperty(default="EFFECTOR", options={"HIDDEN"})
@@ -161,7 +161,7 @@ class NMG_OT_falloff_add(bpy.types.Operator):
         s = ob.nakan_mograph
         owner = _owner(s, self.target)
         if owner is None:
-            self.report({"ERROR"}, "Selecione um effector primeiro.")
+            self.report({"ERROR"}, "Select an effector first.")
             return {"CANCELLED"}
         f = owner.falloffs.add()
         f.shape = self.shape
@@ -184,7 +184,7 @@ class NMG_OT_falloff_add(bpy.types.Operator):
             if self.shape == "TEXTURE":
                 em.empty_display_size = max(size * 1.2, 0.05)
                 em.location = (c[0], c[1], c[2] + size * 0.6)
-            (ob.users_collection[0] if ob.users_collection else context.scene.collection).objects.link(em)
+            output.link_helper(ob, em)
             f.empty = em
         owner.falloff_index = len(owner.falloffs) - 1
         runtime.mark_dirty(ob)
@@ -193,8 +193,8 @@ class NMG_OT_falloff_add(bpy.types.Operator):
 
 class NMG_OT_falloff_remove(bpy.types.Operator):
     bl_idname = "nakan_mograph.falloff_remove"
-    bl_label = "Remover falloff"
-    bl_description = "Remove o falloff (e o Empty dele, se ninguém mais usa)"
+    bl_label = "Remove Falloff"
+    bl_description = "Removes the falloff (and its Empty, if nothing else uses it)"
     bl_options = {"REGISTER", "UNDO"}
     target: StringProperty(default="EFFECTOR", options={"HIDDEN"})
     index: IntProperty(default=-1, options={"HIDDEN"})

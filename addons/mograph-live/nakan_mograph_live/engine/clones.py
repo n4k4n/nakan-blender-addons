@@ -38,7 +38,7 @@ class Clones:
         self.marked = False  # fonte usa o node "NMG Marcar MoGraph"
         self.channels = {}   # alvos marcados sem Principal: {canal: (ids, pos, rot, escala)}
         if len(self.radius) != n:
-            raise ValueError("radius e rest_pos com tamanhos diferentes")
+            raise ValueError("radius and rest_pos have different sizes")
         if bbox_min is None or bbox_max is None:
             if n:
                 bbox_min = (self.rest_pos - self.radius[:, None]).min(0)

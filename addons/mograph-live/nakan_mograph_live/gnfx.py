@@ -12,9 +12,9 @@ import numpy as np
 
 from .engine import effectors as _ef
 
-HELPER_COLL = "NMG Effectors GN (auxiliar)"
+HELPER_COLL = "NMG Effectors GN (helper)"
 running = False          # True enquanto o addon atualiza o auxiliar (o handler ignora)
-TEMPLATE = "NMG Effector GN"
+TEMPLATE = "MoGraph Effector"
 
 
 def _helper_collection(scene):
@@ -39,8 +39,11 @@ def helper_for(out_ob, ei, tree):
         ob = bpy.data.objects.new(name, me)
         ob["nmg_helper"] = True
         ob.hide_render = True
-    coll = _helper_collection(bpy.context.scene)
+    from . import output
+    coll = output.helpers_collection(out_ob)
     if ob.name not in coll.objects:
+        for c in list(ob.users_collection):
+            c.objects.unlink(ob)
         coll.objects.link(ob)
     try:
         ob.hide_set(True)
@@ -129,7 +132,7 @@ def run(out_ob, ei, tree, pos, rot, scl, col, w, rest, attrs, ids):
         elif gs.mesh is not None and len(gs.mesh.vertices) == n:
             geo = gs.mesh
     if geo is None:
-        run.last_error = "O node group mudou a quantidade de pontos (precisa manter um ponto por clone)."
+        run.last_error = "The node group changed the number of points (it must keep one point per clone)."
         _cache[(out_ob.name, ei)] = (key, None)
         return None
     run.last_error = ""
@@ -186,34 +189,34 @@ def make_template():
     """Node group inicial: desloca os clones com ruído pelo peso (exemplo para editar)."""
     t = bpy.data.node_groups.new(TEMPLATE, "GeometryNodeTree")
     t.is_modifier = True
-    t.description = ("Effector do Nakan MoGraph: entra um ponto por clone (position, rotation, scale, color, "
-                     "weight, rest_position, clone_index, id). Mude o que quiser e devolva os mesmos pontos")
+    t.description = ("Nakan MoGraph effector: one point per clone comes in (position, rotation, scale, color, weight, "
+                     "rest_position, clone_index, id). Change anything and return the same points")
     io = t.interface
     io.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-    s = io.new_socket("Força", in_out="INPUT", socket_type="NodeSocketFloat"); s.default_value = 0.3
-    s = io.new_socket("Escala do ruído", in_out="INPUT", socket_type="NodeSocketFloat"); s.default_value = 1.0
+    s = io.new_socket("Strength", in_out="INPUT", socket_type="NodeSocketFloat"); s.default_value = 0.3
+    s = io.new_socket("Noise Scale", in_out="INPUT", socket_type="NodeSocketFloat"); s.default_value = 1.0
     io.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     N, L = t.nodes, t.links
     gi = N.new("NodeGroupInput"); gi.location = (-700, 0)
     go = N.new("NodeGroupOutput"); go.location = (500, 0)
     nz = N.new("ShaderNodeTexNoise"); nz.location = (-450, -150)
-    L.new(gi.outputs["Escala do ruído"], nz.inputs["Scale"])
+    L.new(gi.outputs["Noise Scale"], nz.inputs["Scale"])
     sub = N.new("ShaderNodeVectorMath"); sub.operation = "SUBTRACT"; sub.location = (-250, -150)
     L.new(nz.outputs["Color"], sub.inputs[0]); sub.inputs[1].default_value = (0.5, 0.5, 0.5)
     sc = N.new("ShaderNodeVectorMath"); sc.operation = "SCALE"; sc.location = (-50, -150)
-    L.new(sub.outputs[0], sc.inputs[0]); L.new(gi.outputs["Força"], sc.inputs["Scale"])
+    L.new(sub.outputs[0], sc.inputs[0]); L.new(gi.outputs["Strength"], sc.inputs["Scale"])
     sp = N.new("GeometryNodeSetPosition"); sp.location = (250, 0)
     L.new(gi.outputs["Geometry"], sp.inputs["Geometry"]); L.new(sc.outputs[0], sp.inputs["Offset"])
     L.new(sp.outputs[0], go.inputs["Geometry"])
-    fr = N.new("NodeFrame"); fr.label = "Ponto = clone · leia rotation/scale/color/weight com Named Attribute"
+    fr = N.new("NodeFrame"); fr.label = "Point = clone · read rotation/scale/color/weight with Named Attribute"
     fr.location = (-700, 250)
     return t
 
 
 class NMG_OT_gnfx_new(bpy.types.Operator):
     bl_idname = "nakan_mograph.gnfx_new"
-    bl_label = "Novo node group de effector"
-    bl_description = "Cria um node group inicial (desloca com ruído) para você editar no Geometry Nodes"
+    bl_label = "New Effector Node Group"
+    bl_description = "Creates a starter node group (offsets with noise) for you to edit in Geometry Nodes"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):

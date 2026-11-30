@@ -1,8 +1,8 @@
-"""Botão "Fraturar" (ponte até o gerador próprio da Fase 2).
+"""Botão "Fracture" (ponte até o gerador próprio da Fase 2).
 
 Usa o node group `Nakan Voronoi Fracture` do usuário: procura no arquivo e,
 se não achar, traz (append) de uma .blend das Asset Libraries. Põe um
-modificador "NMG Fracture" no objeto, aplica os parâmetros do painel e gera
+modificador "MoGraph Fracture" no objeto, aplica os parâmetros do painel e gera
 o objeto MoGraph. Refraturar mantém os effectors e os keyframes da saída.
 """
 import glob
@@ -11,7 +11,22 @@ import time
 import bpy
 
 GROUP_NAME = "Nakan Voronoi Fracture"
-MOD_NAME = "NMG Fracture"
+MOD_NAME = "MoGraph Fracture"
+OLD_MOD_NAMES = ("NMG Fracture",)
+
+
+def get_mod(ob):
+    """Modificador de fratura do objeto (aceita o nome antigo e já renomeia)."""
+    if ob is None:
+        return None
+    mod = ob.modifiers.get(MOD_NAME)
+    if mod is None:
+        for nm in OLD_MOD_NAMES:
+            mod = ob.modifiers.get(nm)
+            if mod is not None:
+                mod.name = MOD_NAME
+                break
+    return mod
 PARAM_MAP = {  # propriedade do painel → socket do node group
     "cell_size": "Cell Size",
     "seed": "Seed",
@@ -52,7 +67,7 @@ def find_group():
 
 
 def _wrapper_tree(group):
-    t = bpy.data.node_groups.new("NMG Fracture", "GeometryNodeTree")
+    t = bpy.data.node_groups.new(".MoGraph Fracture", "GeometryNodeTree")
     t.is_modifier = True
     t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -65,7 +80,7 @@ def _wrapper_tree(group):
 
 
 def ensure_modifier(ob, group):
-    mod = ob.modifiers.get(MOD_NAME)
+    mod = get_mod(ob)
     if mod is None or mod.type != "NODES" or mod.node_group is None:
         if mod is not None:
             ob.modifiers.remove(mod)
@@ -137,8 +152,7 @@ def remove_output(ob):
     s = ob.nakan_mograph
     r = runtime.peek(ob)
     if r:
-        r.stop = True
-        r.live = False
+        r.dirty = False
     meshes = [s.live_mesh, s.bake_mesh]
     pc = s.pieces_collection
     from . import gnfx
@@ -157,9 +171,9 @@ def remove_output(ob):
 
 class NMG_OT_fracture(bpy.types.Operator):
     bl_idname = "nakan_mograph.fracture"
-    bl_label = "Fraturar"
-    bl_description = ("Fratura o objeto ativo com o Nakan Voronoi Fracture e gera o MoGraph em Live Edit. "
-                      "Depois, os parâmetros de fratura do painel atualizam ao vivo")
+    bl_label = "Fracture"
+    bl_description = ("Fractures the active object with Nakan Voronoi Fracture and generates the MoGraph. After that, "
+                      "the fracture settings in the panel update live")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -181,33 +195,26 @@ class NMG_OT_fracture(bpy.types.Operator):
                 if k not in {"rna_type", "name"}:
                     setattr(existing.nakan_mograph.fracture, k, getattr(sc, k))
             from . import runtime
-            if not runtime.is_live(existing) and context.window is not None and not bpy.app.background:
-                with context.temp_override(object=existing, active_object=existing):
-                    bpy.ops.nakan_mograph.live_edit("INVOKE_DEFAULT")
-            elif not runtime.is_live(existing):
-                runtime.rt(existing).fracture_dirty = True
+            runtime.rt(existing).fracture_dirty = True
+            if bpy.app.background or context.window is None:
                 runtime.write_live(existing)
+            else:
+                runtime.mark_dirty(existing)
             return {"FINISHED"}
 
         if sc.engine == "NATIVE":
             from . import native
             new, dt = native.create_output(context, src)
             n = len(new.nakan_mograph.pieces_collection.objects)
-            msg = f"{n} pedaços · fratura {dt:.2f} s"
+            msg = f"{n} pieces · fracture {dt:.2f} s"
             if new.nakan_mograph.get("nmg_open_mesh"):
-                msg += " · malha aberta: ligue Watertight para fechar os pedaços"
+                msg += " · open mesh: turn on Watertight to close the pieces"
             self.report({"INFO"}, msg)
-            if context.window is not None and not bpy.app.background:
-                try:
-                    with context.temp_override(object=new, active_object=new):
-                        bpy.ops.nakan_mograph.live_edit("INVOKE_DEFAULT")
-                except RuntimeError:
-                    pass
             return {"FINISHED"}
 
         group = find_group()
         if group is None:
-            self.report({"ERROR"}, f"Não achei o node group '{GROUP_NAME}' no arquivo nem nas Asset Libraries.")
+            self.report({"ERROR"}, f"Couldn't find the node group '{GROUP_NAME}' in the file or in the Asset Libraries.")
             return {"CANCELLED"}
         t0 = time.perf_counter()
         mod = ensure_modifier(src, group)
@@ -218,7 +225,7 @@ class NMG_OT_fracture(bpy.types.Operator):
         sc.source_type = "OBJECT"
         try:
             with context.temp_override(object=src, active_object=src):
-                res = bpy.ops.nakan_mograph.generate("EXEC_DEFAULT", start_live=False)
+                res = bpy.ops.nakan_mograph.generate("EXEC_DEFAULT")
         finally:
             sc.source_type = old_type
         if res != {"FINISHED"}:
@@ -228,20 +235,14 @@ class NMG_OT_fracture(bpy.types.Operator):
         if not any(e.kind == "PUSH_APART" for e in new.nakan_mograph.effectors):
             runtime.add_push_effector(new.nakan_mograph)
         n = len(runtime.rt(new).pipeline.clones)
-        self.report({"INFO"}, f"{n} pedaços · fratura {t_frac:.2f} s")
-        if context.window is not None and not bpy.app.background:
-            try:
-                with context.temp_override(object=new, active_object=new):
-                    bpy.ops.nakan_mograph.live_edit("INVOKE_DEFAULT")
-            except RuntimeError:
-                pass
+        self.report({"INFO"}, f"{n} pieces · fracture {t_frac:.2f} s")
         return {"FINISHED"}
 
 
 class NMG_OT_load_fracture_params(bpy.types.Operator):
     bl_idname = "nakan_mograph.load_fracture_params"
-    bl_label = "Ler parâmetros do objeto"
-    bl_description = "Copia para o painel os parâmetros de fratura que estão no modificador do objeto"
+    bl_label = "Read Settings from Object"
+    bl_description = "Copies the fracture settings from the object's modifier to the panel"
     bl_options = {"INTERNAL"}
 
     def execute(self, context):
@@ -251,7 +252,7 @@ class NMG_OT_load_fracture_params(bpy.types.Operator):
             target = ob.nakan_mograph.fracture
             ob = ob.nakan_mograph.source_object
         if ob is not None:
-            read_params(ob.modifiers.get(MOD_NAME), target)
+            read_params(get_mod(ob), target)
         return {"FINISHED"}
 
 

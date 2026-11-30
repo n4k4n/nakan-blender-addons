@@ -27,7 +27,7 @@ def draw_fracture(layout, settings, live_target=False):
         layout.prop(settings, "stretch")
         layout.prop(settings, "seeds_object")
         box = layout.box()
-        box.label(text="Detalhes", icon="MOD_DISPLACE")
+        box.label(text="Details", icon="MOD_DISPLACE")
         c = box.column(align=True)
         c.prop(settings, "detail")
         if settings.detail != 0.0:
@@ -75,7 +75,7 @@ def _clone_count(owner):
 def draw_falloffs(layout, owner, target):
     box = layout.box()
     row = box.row(align=True)
-    row.label(text="Falloff" + ("" if len(owner.falloffs) else " (nenhum: afeta tudo)"), icon="MOD_WARP")
+    row.label(text="Falloff" + ("" if len(owner.falloffs) else " (none: affects everything)"), icon="MOD_WARP")
     row.operator_menu_enum("nakan_mograph.falloff_add", "shape", text="", icon="ADD").target = target
     for i, f in enumerate(owner.falloffs):
         col = box.column(align=True)
@@ -105,7 +105,7 @@ def draw_falloffs(layout, owner, target):
             rr.prop(f, "cascade_start"); rr.prop(f, "cascade_spacing"); rr.prop(f, "cascade_duration")
             col.prop(f, "cascade_reverse")
             last = f.cascade_start + max(_clone_count(owner) - 1, 0) * f.cascade_spacing + f.cascade_duration
-            col.label(text=f"Último clone termina no frame {last:.0f}", icon="TIME")
+            col.label(text=f"Last clone ends on frame {last:.0f}", icon="TIME")
         elif f.shape == "FORMULA":
             col.prop(f, "formula", text="")
             from .engine import formula as _fm
@@ -118,19 +118,19 @@ def draw_falloffs(layout, owner, target):
         elif f.shape == "DECAY":
             col.prop(f, "rate")
         if temporal:
-            col.label(text="Age nas camadas acima · Bake/Live Edit tocam do início", icon="INFO")
+            col.label(text="Acts on the layers above · Bake/Live play from the start", icon="INFO")
         if f.shape == "ATTRIBUTE":
             col.prop(f, "attr_name", text="", icon="NODETREE")
             names = attribute_names(owner)
             if names:
-                col.label(text="Disponíveis: " + ", ".join(names[:6]) + ("…" if len(names) > 6 else ""))
+                col.label(text="Available: " + ", ".join(names[:6]) + ("…" if len(names) > 6 else ""))
         if f.shape not in {"INFINITE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "TEXTURE", "ATTRIBUTE", "GEOMETRY",
                            "CASCADE"}:
             rr = col.row(align=True)
             rr.prop(f, "softness"); rr.prop(f, "invert", toggle=True)
         elif not temporal:
             col.prop(f, "invert", toggle=True)
-        col.prop(f, "weight", text="Mistura" if temporal else "Peso")
+        col.prop(f, "weight", text="Mix" if temporal else "Weight")
         if not temporal:
             rr = col.row(align=True)
             rr.prop(f, "show_remap", icon="TRIA_DOWN" if f.show_remap else "TRIA_RIGHT", emboss=False)
@@ -138,7 +138,7 @@ def draw_falloffs(layout, owner, target):
                 rc = col.column(align=True)
                 rc.prop(f, "contour", text="")
                 if f.contour in {"STEPS", "WAVE"}:
-                    rc.prop(f, "steps", text="Degraus" if f.contour == "STEPS" else "Ondas")
+                    rc.prop(f, "steps", text="Steps" if f.contour == "STEPS" else "Waves")
                 r2 = rc.row(align=True)
                 r2.prop(f, "out_min"); r2.prop(f, "out_max")
 
@@ -170,7 +170,7 @@ def draw_effector(layout, e):
         draw_push(c, e)
         draw_falloffs(layout, e, "EFFECTOR")
         if len(e.falloffs):
-            c.label(text="Peso 0 = parado; 1 = Distance cheia (varredura)", icon="INFO")
+            c.label(text="Weight 0 = still; 1 = full Distance (sweep)", icon="INFO")
         return
     c.prop(e, "strength")
     if e.kind in {"DELAY", "SPRING"}:
@@ -182,11 +182,11 @@ def draw_effector(layout, e):
         row = c.row(align=True)
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
         row.prop(e, "affect_scale", toggle=True)
-        c.label(text="Segue o resultado dos effectors acima dele", icon="INFO")
+        c.label(text="Follows the result of the effectors above it", icon="INFO")
     elif e.kind == "GN":
         c.template_ID(e, "node_group", new="nakan_mograph.gnfx_new")
         if e.node_group is None:
-            c.label(text="Escolha um node group ou crie um novo (exemplo com ruído)", icon="INFO")
+            c.label(text="Pick a node group or create a new one (a noise example)", icon="INFO")
         else:
             ob = e.id_data
             ei = list(ob.nakan_mograph.effectors).index(e) if e in list(ob.nakan_mograph.effectors) else -1
@@ -204,10 +204,10 @@ def draw_effector(layout, e):
             from . import gnfx
             if gnfx.run.last_error:
                 c.label(text=gnfx.run.last_error, icon="ERROR")
-            c.label(text="Pontos: position, rotation, scale, color, weight, rest_position, id", icon="INFO")
+            c.label(text="Points: position, rotation, scale, color, weight, rest_position, id", icon="INFO")
         row = c.row(align=True)
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
-        row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Cor")
+        row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Color")
     elif e.kind == "INHERIT":
         c.row().prop(e, "inherit_mode", expand=True)
         if e.inherit_mode == "CHANNEL":
@@ -217,25 +217,25 @@ def draw_effector(layout, e):
             r_ = _rtm.peek(ob_) if ob_ is not None else None
             chans = sorted((r_.channels or {}).keys()) if r_ is not None else []
             if not chans:
-                c.label(text="Nenhum canal: no GN, marque alvos com Principal desligado", icon="INFO")
+                c.label(text="No channels: in Geometry Nodes, mark targets with Main off", icon="INFO")
             elif e.inherit_channel not in chans:
-                c.label(text="Canais na fonte: " + ", ".join(str(x) for x in chans), icon="ERROR")
+                c.label(text="Channels in the source: " + ", ".join(str(x) for x in chans), icon="ERROR")
             else:
                 n_ = len(r_.channels[e.inherit_channel][0])
-                c.label(text=f"Canal {e.inherit_channel}: {n_} alvos · par pelo ID", icon="LINKED")
+                c.label(text=f"Channel {e.inherit_channel}: {n_} targets · paired by ID", icon="LINKED")
         else:
-            c.prop(e, "target", text="Objeto")
+            c.prop(e, "target", text="Object")
             if e.target is None:
-                c.label(text="Outro objeto MoGraph ou uma malha (vértices)", icon="INFO")
+                c.label(text="Another MoGraph object or a mesh (vertices)", icon="INFO")
             elif e.target.nakan_mograph.is_output:
-                c.label(text="Clone i recebe o clone i do outro (repete se faltar)", icon="LINKED")
+                c.label(text="Clone i gets clone i of the other (repeats if there are fewer)", icon="LINKED")
             elif e.target.type == "MESH":
-                c.label(text=f"Clone i vai para o vértice i ({len(e.target.data.vertices)} vértices)",
+                c.label(text=f"Clone i goes to vertex i ({len(e.target.data.vertices)} vertices)",
                         icon="VERTEXSEL")
         row = c.row(align=True)
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
         row.prop(e, "affect_scale", toggle=True)
-        c.label(text="Anime o Strength ou use falloff para a transição", icon="INFO")
+        c.label(text="Animate Strength or use a falloff for the transition", icon="INFO")
     elif e.kind == "TARGET":
         c.prop(e, "target")
         row = c.row(align=True)
@@ -244,9 +244,9 @@ def draw_effector(layout, e):
     else:
         if e.kind == "SHADER":
             c.template_ID(e, "image", open="image.open")
-            c.prop(e, "target", text="Projeção")
+            c.prop(e, "target", text="Projection")
             if e.target is None:
-                c.label(text="Sem Empty: a imagem cobre os clones vistos de cima", icon="INFO")
+                c.label(text="No Empty: the image covers the clones seen from above", icon="INFO")
         elif e.kind == "FORMULA":
             c.prop(e, "formula", text="")
             from .engine import formula as _fm
@@ -255,7 +255,7 @@ def draw_effector(layout, e):
             except _fm.FormulaError as ex:
                 c.label(text=str(ex), icon="ERROR")
         elif e.kind == "TIME":
-            c.label(text="Valores por segundo (a partir do início da cena)", icon="TIME")
+            c.label(text="Values per second (from the start of the scene)", icon="TIME")
         c.prop(e, "position")
         c.prop(e, "rotation")
         # escala uniforme: o motor usa só o primeiro valor → um campo só
@@ -273,19 +273,15 @@ def draw_effector(layout, e):
         row.prop(e, "affect_color", toggle=True, icon="COLOR")
         if e.affect_color:
             if e.kind == "SHADER":
-                row.label(text="cores da imagem")
+                row.label(text="image colors")
             elif e.kind == "RANDOM":
-                row.label(text="cores aleatórias")
+                row.label(text="random colors")
             else:
                 row.prop(e, "color", text="")
         if e.kind == "NOISE":
             row = c.row(align=True)
             row.prop(e, "noise_scale"); row.prop(e, "noise_speed")
     draw_falloffs(layout, e, "EFFECTOR")
-
-
-def _params_active(ob):
-    return runtime.is_live(ob) or not ob.nakan_mograph.is_baked
 
 
 # ------------------------------------------------------------------ painel principal
@@ -303,19 +299,19 @@ class NMG_PT_main(bpy.types.Panel):
             sc = context.scene.nakan_mograph
             src = context.object
             col = layout.column()
-            col.label(text="Gerar", icon="MOD_PARTICLE_INSTANCE")
+            col.label(text="Generate", icon="MOD_PARTICLE_INSTANCE")
             col.prop(sc, "source_type", text="")
             if sc.source_type == "COLLECTION":
                 col.prop(sc, "source_collection", text="")
             else:
-                col.label(text=(src.name if src else "Selecione um objeto"),
+                col.label(text=(src.name if src else "Select an object"),
                           icon="OBJECT_DATA" if src else "INFO")
                 if sc.source_type == "OBJECT" and src is not None:
                     from . import marker
                     m = marker.gn_modifier(src)
                     if m is not None:
                         if marker.has_marker(m.node_group):
-                            col.label(text="GN marcado: só as instâncias marcadas viram clones", icon="CHECKMARK")
+                            col.label(text="Marked Geometry Nodes: only the marked instances become clones", icon="CHECKMARK")
                         else:
                             col.operator("nakan_mograph.add_marker", icon="NODETREE")
                 if sc.source_type == "POINTS":
@@ -327,7 +323,7 @@ class NMG_PT_main(bpy.types.Panel):
                     col.prop(sc, "text_fracture")
                     if sc.text_fracture:
                         cc = col.column(align=True)
-                        cc.prop(sc, "cell_size"); cc.prop(sc, "max_pieces", text="Pedaços por parte")
+                        cc.prop(sc, "cell_size"); cc.prop(sc, "max_pieces", text="Pieces per Part")
                         cc.prop(sc, "seed"); cc.prop(sc, "inner_material")
             row = col.row()
             row.scale_y = 1.4
@@ -336,40 +332,37 @@ class NMG_PT_main(bpy.types.Panel):
 
         s = ob.nakan_mograph
         r = runtime.peek(ob)
-        live = runtime.is_live(ob)
-        row = layout.row()
-        if live:
-            row.alert = True
-            row.label(text="LIVE EDIT", icon="REC")
-        elif s.is_baked:
-            row.label(text=f"Bakeado: {s.baked_start}–{s.baked_start + s.baked_count - 1}"
-                      if s.baked_count > 1 else "Bakeado (estático)", icon="CHECKMARK")
-        else:
-            row.label(text="Não bakeado", icon="ERROR")
         row = layout.row(align=True)
-        row.scale_y = 1.4
-        row.operator("nakan_mograph.live_edit", text="Sair do Live Edit" if live else "Live Edit",
-                     icon="PAUSE" if live else "PLAY", depress=live)
+        row.prop(s, "live", text="Live", toggle=True, icon="REC" if s.live else "PAUSE")
+        if runtime.showing_bake(ob):
+            row.label(text=f"Baked {s.baked_start}–{s.baked_start + s.baked_count - 1}"
+                      if s.baked_count > 1 else "Baked (static)", icon="CHECKMARK")
+        elif s.is_baked:
+            sub = row.row()
+            sub.alert = True
+            sub.label(text="Bake out of date", icon="ERROR")
+        else:
+            row.label(text="Not baked", icon="INFO")
+        if not s.live and not runtime.showing_bake(ob):
+            layout.label(text="Live is off: changes show after turning it on", icon="INFO")
         if r and r.stats:
             st = r.stats
             n = len(r.pipeline.clones) if r.pipeline else len(r.names)
             col = layout.column(align=True)
             col.label(text=f"{n} clones · {st.get('write_seconds', st.get('seconds', 0)) * 1000:.0f} ms")
-            info2 = f"fratura {st['fracture_seconds']:.2f} s" if "fracture_seconds" in st else ""
+            info2 = f"fracture {st['fracture_seconds']:.2f} s" if "fracture_seconds" in st else ""
             if st.get("preroll"):
-                info2 += (" · " if info2 else "") + f"pré-roll {st['preroll']} frames"
+                info2 += (" · " if info2 else "") + f"pre-roll {st['preroll']} frames"
             push = st.get("push")
             if push is not None and push.iterations_done:
                 if push.budget_hit:
-                    info2 += (" · " if info2 else "") + "Push cortado (tempo)"
+                    info2 += (" · " if info2 else "") + "Push cut short (time limit)"
                 elif not push.converged:
-                    info2 += (" · " if info2 else "") + f"{push.remaining_pairs} sobreposições"
+                    info2 += (" · " if info2 else "") + f"{push.remaining_pairs} overlaps"
             if info2:
                 col.label(text=info2)
             if st.get("fracture_seconds", 0) > 1.0:
-                col.label(text="Lenta: menos pedaços ou Voxel maior", icon="INFO")
-        if not _params_active(ob):
-            layout.label(text="Entre em Live Edit para editar", icon="INFO")
+                col.label(text="Slow: fewer pieces or a bigger Voxel", icon="INFO")
 
 
 class _Sub:
@@ -385,25 +378,24 @@ class _Sub:
 
 class NMG_PT_generator(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_generator"
-    bl_label = "Gerador"
+    bl_label = "Generator"
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header_preset(self, context):
         s = active_output(context).nakan_mograph
-        names = {"OBJECT": "Objeto / GN", "COLLECTION": "Collection", "POINTS": "Pontos (Cloner)",
-                 "TEXT": "Texto / Logo"}
+        names = {"OBJECT": "Object / GN", "COLLECTION": "Collection", "POINTS": "Points (Cloner)",
+                 "TEXT": "Text / Logo"}
         kind = names.get(s.source_type, "")
         if s.source_type == "OBJECT" and s.pieces_collection is not None and "nmg_native_key" in s.pieces_collection:
-            kind = "Fratura"
+            kind = "Fracture"
         elif s.source_type == "OBJECT" and s.source_object is not None and s.source_object.modifiers.get("NMG Fracture"):
-            kind = "Fratura (node group)"
+            kind = "Fracture (node group)"
         self.layout.label(text=kind)
 
     def draw(self, context):
         layout = self.layout
         ob = active_output(context)
         s = ob.nakan_mograph
-        layout.active = _params_active(ob)
         if s.source_type == "COLLECTION":
             layout.label(text=s.source_collection.name if s.source_collection else "?", icon="OUTLINER_COLLECTION")
         elif s.source_object is not None:
@@ -415,7 +407,7 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
                 if marker.has_marker(m.node_group):
                     r = runtime.peek(ob)
                     n = len(r.pipeline.clones) if r is not None and r.pipeline is not None else 0
-                    layout.label(text=f"Node de marcação no GN · {n} instâncias marcadas", icon="CHECKMARK")
+                    layout.label(text=f"Mark node in Geometry Nodes · {n} marked instances", icon="CHECKMARK")
                 else:
                     layout.operator("nakan_mograph.add_marker", icon="NODETREE")
         if s.source_type == "POINTS":
@@ -426,17 +418,17 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
             layout.prop(t, "fracture_parts")
             if t.fracture_parts:
                 cc = layout.column(align=True)
-                cc.prop(s.fracture, "cell_size"); cc.prop(s.fracture, "max_pieces", text="Pedaços por parte")
+                cc.prop(s.fracture, "cell_size"); cc.prop(s.fracture, "max_pieces", text="Pieces per Part")
                 cc.prop(s.fracture, "seed"); cc.prop(s.fracture, "gap"); cc.prop(s.fracture, "inner_material")
-            layout.label(text=f"{s.get('nmg_parts', 0)} partes · edite o texto original em Live Edit",
+            layout.label(text=f"{s.get('nmg_parts', 0)} parts · edit the original text",
                          icon="FONT_DATA")
             box = layout.box()
-            box.label(text="Presets de transição", icon="PRESET")
+            box.label(text="Transition Presets", icon="PRESET")
             row = box.row(align=True)
             row.prop(t, "preset_start"); row.prop(t, "preset_duration")
             col = box.column(align=True)
-            for key, label in (("ASSEMBLE", "Montar a partir de pedaços"), ("SHATTER", "Estilhaçar e remontar"),
-                               ("DISSOLVE", "Dissolver em pedaços")):
+            for key, label in (("ASSEMBLE", "Assemble from Pieces"), ("SHATTER", "Shatter and Rebuild"),
+                               ("DISSOLVE", "Dissolve into Pieces")):
                 col.operator("nakan_mograph.text_preset", text=label).preset = key
         is_native = s.source_type == "OBJECT" and s.pieces_collection is not None \
             and "nmg_native_key" in s.pieces_collection
@@ -445,7 +437,7 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
         if (is_native and s.fracture.engine == "NATIVE") or (is_nodes and s.fracture.engine == "NODES"):
             draw_fracture(layout, s.fracture, live_target=True)
             if s.get("nmg_open_mesh") and s.fracture.engine == "NATIVE" and not s.fracture.watertight:
-                layout.label(text="Malha aberta: ligue Watertight", icon="INFO")
+                layout.label(text="Open mesh: turn on Watertight", icon="INFO")
 
 
 class NMG_PT_effectors(_Sub, bpy.types.Panel):
@@ -462,7 +454,6 @@ class NMG_PT_effectors(_Sub, bpy.types.Panel):
         layout = self.layout
         ob = active_output(context)
         s = ob.nakan_mograph
-        layout.active = _params_active(ob)
         if not len(s.effectors):
             layout.label(text="+ Push Apart, Plain, Random, Noise, Step, Target, Delay, Spring", icon="INFO")
             return
@@ -479,7 +470,7 @@ class NMG_PT_effectors(_Sub, bpy.types.Panel):
 
 class NMG_PT_dynamics(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_dynamics"
-    bl_label = "Dinâmica"
+    bl_label = "Dynamics"
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header(self, context):
@@ -489,7 +480,7 @@ class NMG_PT_dynamics(_Sub, bpy.types.Panel):
         ob = active_output(context)
         d = ob.nakan_mograph.dynamics
         layout = self.layout
-        layout.active = d.enabled and _params_active(ob)
+        layout.active = d.enabled
         c = layout.column()
         c.prop(d, "gravity")
         row = c.row(align=True)
@@ -500,15 +491,15 @@ class NMG_PT_dynamics(_Sub, bpy.types.Panel):
             c.prop(d, "floor_height")
         row = c.row(align=True)
         row.prop(d, "bounce"); row.prop(d, "friction")
-        c.label(text="Ao soltar")
+        c.label(text="On Release")
         col = c.column(align=True)
         col.prop(d, "explode_speed"); col.prop(d, "random_speed"); col.prop(d, "spin")
         col.prop(d, "inherit")
         row = c.row(align=True)
         row.prop(d, "collide"); row.prop(d, "seed")
         draw_falloffs(c, d, "DYN")
-        c.label(text=("Cai quando o falloff passa (peso ≥ 0.5)" if len(d.falloffs)
-                      else "Sem falloff: tudo cai desde o 1º frame"), icon="INFO")
+        c.label(text=("Falls when the falloff passes (weight ≥ 0.5)" if len(d.falloffs)
+                      else "No falloff: everything falls from the first frame"), icon="INFO")
         adv = c.column(align=True)
         adv.prop(d, "drag"); adv.prop(d, "substeps"); adv.prop(d, "collide_iterations"); adv.prop(d, "sleep_speed")
 
@@ -532,26 +523,30 @@ class NMG_PT_bake(_Sub, bpy.types.Panel):
 
 class NMG_PT_output(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_output"
-    bl_label = "Saída e utilidades"
+    bl_label = "Output and Utilities"
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
         s = active_output(context).nakan_mograph
         layout = self.layout
         row = layout.row()
-        row.label(text="Saída para GN", icon="NODETREE")
-        row.prop(s, "output_points", text="Só pontos")
+        row.label(text="Output to Geometry Nodes", icon="NODETREE")
+        row.prop(s, "output_points", text="Points Only")
         layout.operator("nakan_mograph.add_reader", icon="GEOMETRY_NODES")
         layout.operator("nakan_mograph.add_tracer", icon="CURVE_BEZCURVE")
         col = layout.column(align=True)
-        col.label(text="Ou no seu GN: node NMG Ler Clones (Add → Group)", icon="INFO")
-        col.label(text="Atributos: color, clone_index, piece_index, w_<effector>, os do GN")
+        col.label(text="Or in your Geometry Nodes: Add > MoGraph > Read Clones", icon="INFO")
+        col.label(text="Attributes: color, clone_index, piece_index, w_<effector>, plus the Geometry Nodes ones")
         col = layout.column(align=True)
         col.operator("nakan_mograph.refresh_source", icon="FILE_REFRESH")
         col.operator("nakan_mograph.toggle_original",
-                     text="Mostrar original" if _source_hidden(s) else "Ocultar original",
+                     text="Show Original" if _source_hidden(s) else "Hide Original",
                      icon="HIDE_ON" if _source_hidden(s) else "HIDE_OFF")
         col.operator("nakan_mograph.realize", icon="OUTLINER_OB_GROUP_INSTANCE")
+        col = layout.column(align=True)
+        col.label(text="The 'MoGraph Output (automatic)' modifier is", icon="MODIFIER")
+        col.label(text="managed by the add-on: no need to edit it")
+        col.label(text="Empties and tracers go to the Helpers collection")
 
 
 classes = (NMG_PT_main, NMG_PT_generator, NMG_PT_effectors, NMG_PT_dynamics, NMG_PT_bake, NMG_PT_output)

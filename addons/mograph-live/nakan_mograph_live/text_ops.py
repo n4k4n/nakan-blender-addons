@@ -4,12 +4,12 @@ import bpy
 import numpy as np
 from bpy.props import EnumProperty
 
-from . import runtime
+from . import output, runtime
 
 PRESETS = [
-    ("ASSEMBLE", "Montar a partir de pedaços", "Os pedaços chegam espalhados e se encaixam da esquerda para a direita"),
-    ("SHATTER", "Estilhaçar e remontar", "Estilhaça da esquerda para a direita e volta a montar"),
-    ("DISSOLVE", "Dissolver em pedaços", "Desfaz em pedaços que sobem, giram e somem"),
+    ("ASSEMBLE", "Assemble from Pieces", "Scattered pieces fly in and lock into place from left to right"),
+    ("SHATTER", "Shatter and Rebuild", "Shatters from left to right and puts itself back together"),
+    ("DISSOLVE", "Dissolve into Pieces", "Breaks into pieces that rise, spin and vanish"),
 ]
 
 
@@ -33,9 +33,8 @@ def _linear_keys(ob):
 
 class NMG_OT_text_preset(bpy.types.Operator):
     bl_idname = "nakan_mograph.text_preset"
-    bl_label = "Aplicar preset"
-    bl_description = ("Monta a pilha de effectors e um Empty de varredura com keyframes. "
-                      "Substitui os effectors atuais")
+    bl_label = "Apply Preset"
+    bl_description = ("Builds the effector stack and a keyframed sweep Empty. Replaces the current effectors")
     bl_options = {"REGISTER", "UNDO"}
     preset: EnumProperty(items=PRESETS)
 
@@ -62,11 +61,10 @@ class NMG_OT_text_preset(bpy.types.Operator):
                 if f.empty is not None and f.empty.get("nmg_preset"):
                     bpy.data.objects.remove(f.empty)
         s.effectors.clear()
-        coll = ob.users_collection[0] if ob.users_collection else context.scene.collection
-        em = bpy.data.objects.new(f"{ob.name} Varredura", None)
+        em = bpy.data.objects.new(f"{ob.name} Sweep", None)
         em.empty_display_type = "SINGLE_ARROW"; em.empty_display_size = h * 0.8
         em["nmg_preset"] = True
-        coll.objects.link(em)
+        output.link_helper(ob, em)
         margin = h * 1.5
         x0, x1 = lo[0] - margin, hi[0] + margin
 
@@ -89,25 +87,25 @@ class NMG_OT_text_preset(bpy.types.Operator):
             # lado +X do plano = espalhado; o plano anda para a direita e monta o que ficou para trás
             em.rotation_euler = (0, -math.pi / 2, 0)
             key(x0, start); key(x1, start + dur)
-            e = add("RANDOM", "Espalhar", position=(h * 1.5, h * 1.5, h * 1.5), rotation=(3.0, 3.0, 3.0),
+            e = add("RANDOM", "Scatter", position=(h * 1.5, h * 1.5, h * 1.5), rotation=(3.0, 3.0, 3.0),
                     scale=(0.2, 0.2, 0.2), seed=1)
             lin(e, soft)
-            add("SPRING", "Encaixe", stiffness=0.18, damping=0.22)
+            add("SPRING", "Lock In", stiffness=0.18, damping=0.22)
         elif self.preset == "SHATTER":
             em.rotation_euler = (0, math.pi / 2, 0)            # lado −X (já passou) = estilhaçado
             half = dur // 2
             key(x0, start); key(x1, start + half); key(x1, start + half + max(1, dur // 6)); key(x0, start + dur)
-            e = add("RANDOM", "Estilhaçar", position=(h * 0.8, h * 0.8, h * 0.8), rotation=(2.5, 2.5, 2.5), seed=2)
+            e = add("RANDOM", "Shatter", position=(h * 0.8, h * 0.8, h * 0.8), rotation=(2.5, 2.5, 2.5), seed=2)
             lin(e, soft)
-            add("SPRING", "Mola", stiffness=0.15, damping=0.18)
+            add("SPRING", "Spring", stiffness=0.15, damping=0.18)
         else:
             em.rotation_euler = (0, math.pi / 2, 0)
             key(x0, start); key(x1, start + dur)
-            e1 = add("RANDOM", "Espalhar", position=(h, h, h), rotation=(3.0, 3.0, 3.0), seed=3)
+            e1 = add("RANDOM", "Scatter", position=(h, h, h), rotation=(3.0, 3.0, 3.0), seed=3)
             lin(e1, soft)
-            e2 = add("PLAIN", "Subir e sumir", position=(0, 0, h * 2.5), scale=(0.0, 0.0, 0.0))
+            e2 = add("PLAIN", "Rise and Vanish", position=(0, 0, h * 2.5), scale=(0.0, 0.0, 0.0))
             lin(e2, soft * 1.5)
-            add("DELAY", "Suavizar", delay=0.6)
+            add("DELAY", "Smooth Out", delay=0.6)
         _linear_keys(em)
         s.effector_index = 0
         sc = context.scene
@@ -115,14 +113,7 @@ class NMG_OT_text_preset(bpy.types.Operator):
             sc.frame_end = start + dur + 30
         s.bake_start, s.bake_end = sc.frame_start, sc.frame_end
         runtime.mark_dirty(ob)
-        # sem Live Edit a timeline só toca depois do bake: liga o Live Edit para ver na hora
-        if not runtime.is_live(ob) and context.window is not None and not bpy.app.background:
-            try:
-                with context.temp_override(object=ob, active_object=ob):
-                    bpy.ops.nakan_mograph.live_edit("INVOKE_DEFAULT")
-            except RuntimeError:
-                pass
-        self.report({"INFO"}, f"Preset aplicado: frames {start}–{start + dur} · Live Edit ligado (Bake para render)")
+        self.report({"INFO"}, f"Preset applied: frames {start}–{start + dur}")
         return {"FINISHED"}
 
 

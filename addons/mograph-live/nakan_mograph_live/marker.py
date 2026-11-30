@@ -4,23 +4,47 @@ Solte o node antes do Group Output (ou use o botão do painel). Entradas:
   Seleção    quais instâncias este node marca (o resto continua aparecendo normal)
   Principal  as marcadas com Principal viram os clones do MoGraph; as outras ficam
              guardadas como alvo (canal) para o Inheritance e não aparecem
-  Canal      número do grupo das instâncias alvo (Inheritance → "Canal da fonte")
+  Canal      número do grupo das instâncias alvo (Inheritance → "Source Channel")
   ID         ordem dos clones (cascata do Step/Delay) e par principal ↔ alvo
-  Peso       vira a camada de Field "Atributo do GN" (0–1 por clone)
+  Peso       vira a camada de Field "GN Attribute" (0–1 por clone)
 Pode haver vários nodes no mesmo GN (um por grupo), juntados com Join Geometry.
 Ele só grava atributos nas instâncias (nmg_mark, nmg_main, nmg_channel, nmg_id,
 nmg_weight): sem o addon, o GN continua funcionando igual.
 """
 import bpy
 
-GROUP = "NMG Marcar MoGraph"
+GROUP = "MoGraph Mark"
+READER = "MoGraph Read Clones"
+TRACER = "MoGraph Tracer"
+
+# versões < 1.0: nomes em português (renomear mantém as ligações e os valores)
+_OLD = {
+    GROUP: ("NMG Marcar MoGraph", {"Seleção": "Selection", "Principal": "Main", "Canal": "Channel",
+                                   "Peso": "Weight"}),
+    READER: ("NMG Ler Clones", {"Objeto MoGraph": "MoGraph Object", "Instâncias": "Instances", "Pontos": "Points"}),
+    TRACER: ("NMG Tracer", {"Objeto MoGraph": "MoGraph Object", "Suave": "Smooth", "Arredondar": "Round Corners",
+                            "Resolução": "Resolution", "Início": "Start", "Fim": "End", "Fechar": "Closed",
+                            "Espessura": "Thickness", "Curva": "Curve"}),
+}
+
+
+def migrate_names():
+    """Renomeia os node groups e as entradas de arquivos feitos antes da 1.0."""
+    for new, (old, smap) in _OLD.items():
+        t = bpy.data.node_groups.get(old)
+        if t is None or t.bl_idname != "GeometryNodeTree" or bpy.data.node_groups.get(new) is not None:
+            continue
+        t.name = new
+        for it in t.interface.items_tree:
+            if it.item_type == "SOCKET" and it.name in smap:
+                it.name = smap[it.name]
 
 # (nome do socket, tipo do socket, atributo, tipo do atributo)
-_FIELDS = (("Seleção", "NodeSocketBool", "nmg_mark", "BOOLEAN"),
-           ("Principal", "NodeSocketBool", "nmg_main", "BOOLEAN"),
-           ("Canal", "NodeSocketInt", "nmg_channel", "INT"),
+_FIELDS = (("Selection", "NodeSocketBool", "nmg_mark", "BOOLEAN"),
+           ("Main", "NodeSocketBool", "nmg_main", "BOOLEAN"),
+           ("Channel", "NodeSocketInt", "nmg_channel", "INT"),
            ("ID", "NodeSocketInt", "nmg_id", "INT"),
-           ("Peso", "NodeSocketFloat", "nmg_weight", "FLOAT"))
+           ("Weight", "NodeSocketFloat", "nmg_weight", "FLOAT"))
 
 
 def _sockets(t):
@@ -39,18 +63,18 @@ def _ensure_interface(t):
         s = _sockets(t).get(name)
         if s is None:
             s = io.new_socket(name, in_out="INPUT", socket_type=stype)
-            if name == "Seleção":
+            if name == "Selection":
                 s.default_value = True
-                s.description = "Quais instâncias este node marca para o MoGraph"
-            elif name == "Principal":
+                s.description = "Which instances this node marks for MoGraph"
+            elif name == "Main":
                 s.default_value = True
-                s.description = ("Ligado: as marcadas viram os clones do MoGraph. Desligado: ficam como alvo "
-                                 "(Canal) para o Inheritance e não aparecem")
-            elif name == "Canal":
+                s.description = ("On: the marked instances become the MoGraph clones. Off: they're kept as targets (Channel) for "
+                                 "Inheritance and stay hidden")
+            elif name == "Channel":
                 s.default_value = 1; s.min_value = 0
-                s.description = "Número do grupo destas instâncias alvo (Inheritance → Canal da fonte)"
+                s.description = "Group number of these target instances (Inheritance > Source Channel)"
             elif name == "ID":
-                s.description = "Ordem dos clones (Step/Delay/Cascata) e par principal ↔ alvo; vazio = ID ou índice"
+                s.description = "Order of the clones (Step/Delay/ID Cascade) and main ↔ target pairing; empty = ID or index"
                 try:
                     s.default_input = "ID_OR_INDEX"
                 except Exception:
@@ -58,9 +82,9 @@ def _ensure_interface(t):
                         s.default_input = "INDEX"
                     except Exception:
                         pass
-            elif name == "Peso":
+            elif name == "Weight":
                 s.default_value = 1.0; s.min_value = 0.0; s.max_value = 1.0
-                s.description = "Peso por clone para a camada de Field 'Atributo do GN'"
+                s.description = "Weight per clone for the 'GN Attribute' falloff layer"
     # ordem: Geometry, Seleção, Principal, Canal, ID, Peso
     for name in ("Geometry",) + tuple(f[0] for f in _FIELDS):
         s = _sockets(t)[name]
@@ -91,7 +115,7 @@ def _build_nodes(t):
 def get_group():
     t = bpy.data.node_groups.get(GROUP)
     if t is not None and t.bl_idname == "GeometryNodeTree":
-        if "Principal" not in _sockets(t) or "Canal" not in _sockets(t):
+        if "Main" not in _sockets(t) or "Channel" not in _sockets(t):
             _ensure_interface(t)        # versão antiga do node: atualiza no lugar
             _build_nodes(t)
             # nodes que já existiam: as entradas novas nascem com o valor zerado. Principal
@@ -99,14 +123,14 @@ def get_group():
             for tree in bpy.data.node_groups:
                 for n in getattr(tree, "nodes", ()):
                     if n.bl_idname == "GeometryNodeGroup" and n.node_tree == t:
-                        if not n.inputs["Principal"].is_linked:
-                            n.inputs["Principal"].default_value = True
-                        if not n.inputs["Canal"].is_linked:
-                            n.inputs["Canal"].default_value = 1
+                        if not n.inputs["Main"].is_linked:
+                            n.inputs["Main"].default_value = True
+                        if not n.inputs["Channel"].is_linked:
+                            n.inputs["Channel"].default_value = 1
         return t
     t = bpy.data.node_groups.new(GROUP, "GeometryNodeTree")
-    t.description = ("Marca instâncias para o Nakan MoGraph Live: Seleção (quais), Principal (viram clones) "
-                     "ou alvo de um Canal (Inheritance), ID (ordem e par), Peso (Field Atributo do GN)")
+    t.description = ("Marks instances for Nakan MoGraph Live: Selection (which ones), Main (they become clones) or the"
+                     " target of a Channel (Inheritance), ID (order and pairing), Weight (GN Attribute falloff)")
     _ensure_interface(t)
     _build_nodes(t)
     return t
@@ -114,12 +138,12 @@ def get_group():
 
 def upgrade_existing():
     """Atualiza o node de marcação de arquivos antigos (chamado ao abrir/registrar)."""
+    migrate_names()
     t = bpy.data.node_groups.get(GROUP)
     if t is not None and t.bl_idname == "GeometryNodeTree":
         get_group()
 
 
-READER = "NMG Ler Clones"
 
 
 def get_reader():
@@ -128,13 +152,13 @@ def get_reader():
     if t is not None and t.bl_idname == "GeometryNodeTree":
         return t
     t = bpy.data.node_groups.new(READER, "GeometryNodeTree")
-    t.description = ("Resultado de um objeto do Nakan MoGraph: instâncias (com color, clone_index, piece_index, "
-                     "atributos do GN e w_<effector>) ou pontos com rotation/scale")
+    t.description = ("The result of a Nakan MoGraph object: instances (with color, clone_index, piece_index, Geometry "
+                     "Nodes attributes and w_<effector>) or points with rotation/scale")
     io = t.interface
-    s = io.new_socket("Objeto MoGraph", in_out="INPUT", socket_type="NodeSocketObject")
-    s.description = "O objeto _MoGraph a ler"
-    io.new_socket("Instâncias", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    io.new_socket("Pontos", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    s = io.new_socket("MoGraph Object", in_out="INPUT", socket_type="NodeSocketObject")
+    s.description = "The _MoGraph object to read"
+    io.new_socket("Instances", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    io.new_socket("Points", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     N, L = t.nodes, t.links
     gi = N.new("NodeGroupInput"); gi.location = (-800, 0)
     go = N.new("NodeGroupOutput"); go.location = (700, 0)
@@ -149,7 +173,7 @@ def get_reader():
     L.new(has.outputs["Exists"], nb.inputs[0])
     keep = N.new("GeometryNodeDeleteGeometry"); keep.domain = "INSTANCE"; keep.location = (-200, 0)
     L.new(sep.outputs["Instances"], keep.inputs["Geometry"]); L.new(nb.outputs[0], keep.inputs["Selection"])
-    L.new(keep.outputs[0], go.inputs["Instâncias"])
+    L.new(keep.outputs[0], go.inputs["Instances"])
     s1 = N.new("GeometryNodeStoreNamedAttribute"); s1.data_type = "QUATERNION"; s1.domain = "INSTANCE"
     s1.inputs["Name"].default_value = "rotation"; s1.location = (0, -150)
     L.new(keep.outputs[0], s1.inputs["Geometry"])
@@ -167,11 +191,10 @@ def get_reader():
         pass
     rm.inputs["Name"].default_value = "nmg_*"
     L.new(i2p.outputs[0], rm.inputs["Geometry"])
-    L.new(rm.outputs[0], go.inputs["Pontos"])
+    L.new(rm.outputs[0], go.inputs["Points"])
     return t
 
 
-TRACER = "NMG Tracer"
 
 
 def _menu(node, name, value):
@@ -198,8 +221,8 @@ def get_tracer():
     if t is not None and t.bl_idname == "GeometryNodeTree":
         return t
     t = bpy.data.node_groups.new(TRACER, "GeometryNodeTree")
-    t.description = ("Curva pelos clones de um objeto MoGraph, na ordem do ID. Anime Fim (ou Início) para a "
-                     "curva se desenrolar; ela acompanha os clones em Live Edit e no bake")
+    t.description = ("A curve through the clones of a MoGraph object, in ID order. Animate End (or Start) to grow the "
+                     "curve; it follows the clones live and from the bake")
     io = t.interface
 
     def sock(name, stype, default=None, mn=None, mx=None, desc="", sub=None):
@@ -214,30 +237,29 @@ def get_tracer():
             s.subtype = sub
         s.description = desc
         return s
-    sock("Objeto MoGraph", "NodeSocketObject", desc="O objeto _MoGraph cujos clones a curva liga")
-    sock("Suave", "NodeSocketBool", True, desc="Ligado: curva suave passando pelos clones (Catmull-Rom). "
-                                               "Desligado: retas entre os clones")
-    sock("Arredondar", "NodeSocketFloat", 0.0, 0.0, None, "Com Suave desligado: raio dos cantos (0 = canto vivo)",
+    sock("MoGraph Object", "NodeSocketObject", desc="The _MoGraph object whose clones the curve connects")
+    sock("Smooth", "NodeSocketBool", True, desc="On: a smooth curve through the clones (Catmull-Rom). Off: straight lines between the clones")
+    sock("Round Corners", "NodeSocketFloat", 0.0, 0.0, None, "With Smooth off: the corner radius (0 = sharp corner)",
          "DISTANCE")
-    sock("Resolução", "NodeSocketInt", 12, 1, 64, "Pontos entre dois clones (curva suave e cantos arredondados)")
-    sock("Início", "NodeSocketFloat", 0.0, 0.0, 1.0, "Onde a curva começa (0–1)", "FACTOR")
-    sock("Fim", "NodeSocketFloat", 1.0, 0.0, 1.0, "Onde a curva termina (0–1). Anime de 0 a 1 para desenrolar",
+    sock("Resolution", "NodeSocketInt", 12, 1, 64, "Points between two clones (smooth curve and rounded corners)")
+    sock("Start", "NodeSocketFloat", 0.0, 0.0, 1.0, "Where the curve starts (0–1)", "FACTOR")
+    sock("End", "NodeSocketFloat", 1.0, 0.0, 1.0, "Where the curve ends (0–1). Animate from 0 to 1 to grow it",
          "FACTOR")
-    sock("Fechar", "NodeSocketBool", False, desc="Liga o último clone ao primeiro")
-    sock("Espessura", "NodeSocketFloat", 0.0, 0.0, None, "0 = só a curva; maior que 0 = tubo com esse raio",
+    sock("Closed", "NodeSocketBool", False, desc="Connects the last clone to the first")
+    sock("Thickness", "NodeSocketFloat", 0.0, 0.0, None, "0 = just the curve; above 0 = a tube with this radius",
          "DISTANCE")
-    io.new_socket("Curva", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    io.new_socket("Curve", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     N, L = t.nodes, t.links
     gi = N.new("NodeGroupInput"); gi.location = (-1400, 0)
     go = N.new("NodeGroupOutput"); go.location = (1600, 0)
     rd = N.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (-1150, 0)
-    L.new(gi.outputs["Objeto MoGraph"], rd.inputs["Objeto MoGraph"])
+    L.new(gi.outputs["MoGraph Object"], rd.inputs["MoGraph Object"])
     ci = N.new("GeometryNodeInputNamedAttribute"); ci.data_type = "INT"; ci.location = (-1150, -250)
     ci.inputs["Name"].default_value = "clone_index"
     p2c = N.new("GeometryNodePointsToCurves"); p2c.location = (-900, 0)
-    L.new(rd.outputs["Pontos"], p2c.inputs["Points"]); L.new(ci.outputs["Attribute"], p2c.inputs["Weight"])
+    L.new(rd.outputs["Points"], p2c.inputs["Points"]); L.new(ci.outputs["Attribute"], p2c.inputs["Weight"])
     cyc = N.new("GeometryNodeSetSplineCyclic"); cyc.location = (-700, 0)
-    L.new(p2c.outputs[0], cyc.inputs["Geometry"]); L.new(gi.outputs["Fechar"], cyc.inputs["Cyclic"])
+    L.new(p2c.outputs[0], cyc.inputs["Geometry"]); L.new(gi.outputs["Closed"], cyc.inputs["Cyclic"])
     # suave: Catmull-Rom com resolução
     cr = N.new("GeometryNodeCurveSplineType"); cr.location = (-450, 200)
     try:
@@ -246,20 +268,20 @@ def get_tracer():
         _menu(cr, "Type", "Catmull Rom")
     L.new(cyc.outputs[0], cr.inputs["Curve"])
     res = N.new("GeometryNodeSetSplineResolution"); res.location = (-250, 200)
-    L.new(cr.outputs[0], res.inputs["Geometry"]); L.new(gi.outputs["Resolução"], res.inputs["Resolution"])
+    L.new(cr.outputs[0], res.inputs["Geometry"]); L.new(gi.outputs["Resolution"], res.inputs["Resolution"])
     rs1 = N.new("GeometryNodeResampleCurve"); rs1.location = (-50, 200)
     _menu(rs1, "Mode", "Evaluated")
     L.new(res.outputs[0], rs1.inputs["Curve"])
     # retas com cantos arredondados (Fillet)
     fil = N.new("GeometryNodeFilletCurve"); fil.location = (-450, -150)
     _menu(fil, "Mode", "Poly")
-    L.new(cyc.outputs[0], fil.inputs["Curve"]); L.new(gi.outputs["Arredondar"], fil.inputs["Radius"])
+    L.new(cyc.outputs[0], fil.inputs["Curve"]); L.new(gi.outputs["Round Corners"], fil.inputs["Radius"])
     if "Count" in fil.inputs:
-        L.new(gi.outputs["Resolução"], fil.inputs["Count"])
+        L.new(gi.outputs["Resolution"], fil.inputs["Count"])
     if "Limit Radius" in fil.inputs:
         fil.inputs["Limit Radius"].default_value = True
     sw = N.new("GeometryNodeSwitch"); sw.input_type = "GEOMETRY"; sw.location = (200, 0)
-    L.new(gi.outputs["Suave"], sw.inputs["Switch"])
+    L.new(gi.outputs["Smooth"], sw.inputs["Switch"])
     L.new(fil.outputs[0], sw.inputs["False"]); L.new(rs1.outputs[0], sw.inputs["True"])
     # desenrolar
     trim = N.new("GeometryNodeTrimCurve"); trim.location = (450, 0)
@@ -268,29 +290,29 @@ def get_tracer():
     fac = [s for s in trim.inputs if s.type == "VALUE" and s.name in ("Start", "End")]
     starts = [s for s in fac if s.name == "Start"]; ends = [s for s in fac if s.name == "End"]
     if starts and ends:
-        L.new(gi.outputs["Início"], starts[0]); L.new(gi.outputs["Fim"], ends[0])
+        L.new(gi.outputs["Start"], starts[0]); L.new(gi.outputs["End"], ends[0])
     # tubo opcional
     circ = N.new("GeometryNodeCurvePrimitiveCircle"); circ.location = (700, -300)
-    L.new(gi.outputs["Espessura"], circ.inputs["Radius"])
-    L.new(gi.outputs["Resolução"], circ.inputs["Resolution"])
+    L.new(gi.outputs["Thickness"], circ.inputs["Radius"])
+    L.new(gi.outputs["Resolution"], circ.inputs["Resolution"])
     c2m = N.new("GeometryNodeCurveToMesh"); c2m.location = (950, -100)
     L.new(trim.outputs[0], c2m.inputs["Curve"]); L.new(circ.outputs["Curve"], c2m.inputs["Profile Curve"])
     if "Fill Caps" in c2m.inputs:
         c2m.inputs["Fill Caps"].default_value = True
     gt = N.new("FunctionNodeCompare"); gt.data_type = "FLOAT"; gt.operation = "GREATER_THAN"; gt.location = (950, 200)
-    L.new(gi.outputs["Espessura"], gt.inputs[0]); gt.inputs[1].default_value = 0.0
+    L.new(gi.outputs["Thickness"], gt.inputs[0]); gt.inputs[1].default_value = 0.0
     sw2 = N.new("GeometryNodeSwitch"); sw2.input_type = "GEOMETRY"; sw2.location = (1300, 0)
     L.new(gt.outputs[0], sw2.inputs["Switch"])
     L.new(trim.outputs[0], sw2.inputs["False"]); L.new(c2m.outputs[0], sw2.inputs["True"])
-    L.new(sw2.outputs[0], go.inputs["Curva"])
+    L.new(sw2.outputs[0], go.inputs["Curve"])
     return t
 
 
 class NMG_OT_add_tracer(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_tracer"
-    bl_label = "Criar Tracer (curva pelos clones)"
-    bl_description = ("Cria um objeto com uma curva que passa pelos clones deste MoGraph na ordem do ID "
-                      "(node 'NMG Tracer', também no menu Add → Group). Anime Fim para a curva se desenrolar")
+    bl_label = "Create Tracer (Curve Through Clones)"
+    bl_description = ("Creates an object with a curve through the clones of this MoGraph in ID order (the 'MoGraph "
+                      "Tracer' node, also in Add > MoGraph in Geometry Nodes). Animate End to grow the curve")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -301,28 +323,29 @@ class NMG_OT_add_tracer(bpy.types.Operator):
     def execute(self, context):
         src = context.object
         tracer = get_tracer()
-        t = bpy.data.node_groups.new(f"{src.name} · Tracer", "GeometryNodeTree")
+        t = bpy.data.node_groups.new(f"{src.name} Tracer", "GeometryNodeTree")
         t.is_modifier = True
         t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
         t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
         go = t.nodes.new("NodeGroupOutput"); go.location = (300, 0)
         g = t.nodes.new("GeometryNodeGroup"); g.node_tree = tracer; g.location = (0, 0)
-        g.inputs["Objeto MoGraph"].default_value = src
-        t.links.new(g.outputs["Curva"], go.inputs[0])
+        g.inputs["MoGraph Object"].default_value = src
+        t.links.new(g.outputs["Curve"], go.inputs[0])
         cu = bpy.data.curves.new(f"{src.name}_Tracer", "CURVE")
         ob = bpy.data.objects.new(f"{src.name}_Tracer", cu)
-        (src.users_collection[0] if src.users_collection else context.scene.collection).objects.link(ob)
+        from . import output
+        output.link_helper(src, ob)
         ob.matrix_world = src.matrix_world
         ob.modifiers.new("Tracer", "NODES").node_group = t
-        self.report({"INFO"}, f"'{ob.name}': ajuste Suave, Arredondar, Início/Fim e Espessura no modificador.")
+        self.report({"INFO"}, f"'{ob.name}': set Smooth, Round Corners, Start/End and Thickness in the modifier.")
         return {"FINISHED"}
 
 
 class NMG_OT_add_reader(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_reader"
-    bl_label = "Usar em outro Geometry Nodes"
-    bl_description = ("Cria um objeto com Geometry Nodes que lê este MoGraph pelo node 'NMG Ler Clones' "
-                      "(instâncias ou pontos com atributos). O node também fica no menu Add → Group")
+    bl_label = "Use in Another Geometry Nodes Tree"
+    bl_description = ("Creates an object with Geometry Nodes that reads this MoGraph with the 'MoGraph Read Clones' "
+                      "node (instances, or points with attributes). The node is also in Add > MoGraph in Geometry Nodes")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -333,20 +356,21 @@ class NMG_OT_add_reader(bpy.types.Operator):
     def execute(self, context):
         src = context.object
         reader = get_reader()
-        t = bpy.data.node_groups.new(f"{src.name} · leitura", "GeometryNodeTree")
+        t = bpy.data.node_groups.new(f"{src.name} Reader", "GeometryNodeTree")
         t.is_modifier = True
         t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
         t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
         go = t.nodes.new("NodeGroupOutput"); go.location = (300, 0)
         g = t.nodes.new("GeometryNodeGroup"); g.node_tree = reader; g.location = (0, 0)
-        g.inputs["Objeto MoGraph"].default_value = src
-        t.links.new(g.outputs["Pontos"], go.inputs[0])
-        me = bpy.data.meshes.new(f"{src.name}_Leitura")
-        ob = bpy.data.objects.new(f"{src.name}_Leitura", me)
-        (src.users_collection[0] if src.users_collection else context.scene.collection).objects.link(ob)
+        g.inputs["MoGraph Object"].default_value = src
+        t.links.new(g.outputs["Points"], go.inputs[0])
+        me = bpy.data.meshes.new(f"{src.name}_Reader")
+        ob = bpy.data.objects.new(f"{src.name}_Reader", me)
+        from . import output
+        output.link_helper(src, ob)
         ob.matrix_world = src.matrix_world
-        ob.modifiers.new("Ler MoGraph", "NODES").node_group = t
-        self.report({"INFO"}, f"'{ob.name}': edite '{t.name}' no Geometry Nodes (saída Pontos ou Instâncias).")
+        ob.modifiers.new("Read MoGraph", "NODES").node_group = t
+        self.report({"INFO"}, f"'{ob.name}': edit '{t.name}' in Geometry Nodes (Points or Instances output).")
         return {"FINISHED"}
 
 
@@ -354,7 +378,8 @@ def gn_modifier(ob):
     if ob is None:
         return None
     for m in reversed(ob.modifiers):
-        if m.type == "NODES" and m.node_group is not None and not m.node_group.name.startswith("NMG Clones Output"):
+        from . import output
+        if m.type == "NODES" and m.node_group is not None and not output.is_output_tree(m.node_group):
             return m
     return None
 
@@ -387,9 +412,9 @@ def insert(tree):
 
 class NMG_OT_add_marker(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_marker"
-    bl_label = "Marcar instâncias para o MoGraph"
-    bl_description = ("Coloca o node 'NMG Marcar MoGraph' antes do Group Output do Geometry Nodes deste objeto. "
-                      "Ligue Seleção/ID/Peso para escolher quais instâncias viram clones")
+    bl_label = "Mark Instances for MoGraph"
+    bl_description = ("Puts the 'MoGraph Mark' node before the Group Output of this object's Geometry Nodes. Connect "
+                      "Selection, ID and Weight to choose which instances become clones")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -402,20 +427,20 @@ class NMG_OT_add_marker(bpy.types.Operator):
         mod = gn_modifier(ob)
         tree = mod.node_group
         if has_marker(tree):
-            self.report({"INFO"}, f"'{tree.name}' já tem o node {GROUP}.")
+            self.report({"INFO"}, f"'{tree.name}' already has the node {GROUP}.")
             return {"CANCELLED"}
         if tree.users > 1:
-            self.report({"WARNING"}, f"'{tree.name}' é usado por {tree.users} objetos: todos ganham a marcação.")
+            self.report({"WARNING"}, f"'{tree.name}' is used by {tree.users} objects: all of them get the marking.")
         g = insert(tree)
         if g is None:
-            self.report({"ERROR"}, "Não achei o Group Output com geometria nesse node tree.")
+            self.report({"ERROR"}, "Couldn't find a Group Output with geometry in that node tree.")
             return {"CANCELLED"}
         from . import runtime
         for o in bpy.data.objects:
             if runtime.is_live(o) and o.nakan_mograph.source_object == ob:
                 runtime.rt(o).source_dirty = True
                 runtime.mark_dirty(o)
-        self.report({"INFO"}, f"Node {GROUP} adicionado em '{tree.name}'.")
+        self.report({"INFO"}, f"Added the {GROUP} node to '{tree.name}'.")
         return {"FINISHED"}
 
 
@@ -426,7 +451,71 @@ def _target(context):
     return ob
 
 
-classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer)
+# ------------------------------------------------------------------ Shift+A → MoGraph (Geometry Nodes)
+_NODE_KINDS = (
+    ("MARK", "Mark", "Marks which instances become clones (Selection, Main, Channel, ID, Weight)", "CHECKMARK"),
+    ("READ", "Read Clones", "Brings the result of a MoGraph object into this tree (instances or points)", "IMPORT"),
+    ("TRACER", "Tracer", "A curve through the clones of a MoGraph object, in ID order", "CURVE_BEZCURVE"),
+)
+
+
+def _group_for(kind):
+    return {"MARK": get_group, "READ": get_reader, "TRACER": get_tracer}[kind]()
+
+
+class NMG_OT_add_group_node(bpy.types.Operator):
+    bl_idname = "nakan_mograph.add_group_node"
+    bl_label = "Add MoGraph Node"
+    bl_description = "Adds a Nakan MoGraph node to this Geometry Nodes tree"
+    bl_options = {"REGISTER", "UNDO"}
+
+    kind: bpy.props.EnumProperty(items=[(k, n, d) for k, n, d, _i in _NODE_KINDS])
+
+    @classmethod
+    def description(cls, context, props):
+        return next((d for k, _n, d, _i in _NODE_KINDS if k == props.kind), cls.bl_description)
+
+    @classmethod
+    def poll(cls, context):
+        sp = context.space_data
+        return sp is not None and sp.type == "NODE_EDITOR" and sp.edit_tree is not None \
+            and sp.edit_tree.bl_idname == "GeometryNodeTree"
+
+    def invoke(self, context, event):
+        g = _group_for(self.kind)
+        if context.space_data.edit_tree == g:
+            self.report({"ERROR"}, "Can't add a node group inside itself.")
+            return {"CANCELLED"}
+        return bpy.ops.node.add_node("INVOKE_DEFAULT", type="GeometryNodeGroup", use_transform=True,
+                                     settings=[{"name": "node_tree", "value": f"bpy.data.node_groups[{g.name!r}]"}])
+
+    def execute(self, context):
+        g = _group_for(self.kind)
+        tree = context.space_data.edit_tree
+        n = tree.nodes.new("GeometryNodeGroup")
+        n.node_tree = g
+        return {"FINISHED"}
+
+
+class NODE_MT_nakan_mograph(bpy.types.Menu):
+    bl_idname = "NODE_MT_nakan_mograph"
+    bl_label = "MoGraph"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = "INVOKE_REGION_WIN"
+        for k, n, _d, icon in _NODE_KINDS:
+            layout.operator("nakan_mograph.add_group_node", text=n, icon=icon).kind = k
+
+
+def _add_menu(self, context):
+    sp = context.space_data
+    if sp is not None and getattr(sp, "tree_type", "") == "GeometryNodeTree":
+        self.layout.separator()
+        self.layout.menu(NODE_MT_nakan_mograph.bl_idname, icon="MOD_PARTICLE_INSTANCE")
+
+
+classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_group_node, NODE_MT_nakan_mograph)
 
 
 @bpy.app.handlers.persistent
@@ -442,9 +531,22 @@ def register():
         bpy.utils.register_class(c)
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
+    menu = getattr(bpy.types, "NODE_MT_add", None)
+    if menu is not None:
+        menu.append(_add_menu)
+    try:
+        upgrade_existing()
+    except Exception:
+        pass
 
 
 def unregister():
+    menu = getattr(bpy.types, "NODE_MT_add", None)
+    if menu is not None:
+        try:
+            menu.remove(_add_menu)
+        except Exception:
+            pass
     while _on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load)
     for c in reversed(classes):

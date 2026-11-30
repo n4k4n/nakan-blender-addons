@@ -14,7 +14,13 @@ renderiza no farm sem precisar do addon instalado nos workers.
 import bpy
 import numpy as np
 
-TREE_NAME = "NMG Clones Output v7"
+TREE_NAME = ".MoGraph Clones Output v7"     # o ponto esconde o grupo do menu Add
+MOD_NAME = "MoGraph Output (automatic)"
+
+
+def is_output_tree(tree):
+    return tree is not None and (tree.name.startswith("NMG Clones Output")
+                                 or tree.name.startswith(".MoGraph Clones Output"))
 
 ATTR_ROT = "nmg_rot"
 ATTR_SCALE = "nmg_scale"
@@ -187,7 +193,7 @@ def _build_tree():
     # (instâncias não marcadas e geometria normal) aparece junto dos clones.
     dep = N.new("GeometryNodeObjectInfo"); dep.location = (-1400, 400)
     dep.transform_space = "RELATIVE"
-    dep.label = "Fonte (resto, sem as marcadas)"
+    dep.label = "Source (rest, without the marked ones)"
     L.new(gi.outputs["Source"], dep.inputs["Object"])
     mk = named("BOOLEAN", "nmg_mark", (1500, 500))
     dl = N.new("GeometryNodeDeleteGeometry"); dl.domain = "INSTANCE"; dl.location = (1700, 450)
@@ -222,7 +228,7 @@ def _socket_id(tree, name):
 
 def get_modifier(ob):
     for m in ob.modifiers:
-        if m.type == "NODES" and m.node_group and m.node_group.name.startswith("NMG Clones Output"):
+        if m.type == "NODES" and is_output_tree(m.node_group):
             return m
     return None
 
@@ -230,6 +236,9 @@ def get_modifier(ob):
 def ensure_tree(ob):
     """Migra objetos criados com uma versão anterior do node tree."""
     mod = get_modifier(ob)
+    if mod is not None and mod.name != MOD_NAME:
+        mod.name = MOD_NAME
+        mod.show_expanded = False
     if mod is not None and mod.node_group.name != TREE_NAME:
         s = ob.nakan_mograph
         pieces = s.pieces_collection
@@ -245,7 +254,7 @@ def ensure_tree(ob):
         # versões < 0.2: parâmetros de fratura só existiam no modificador
         if s.source_object is not None:
             from . import fracture
-            fmod = s.source_object.modifiers.get(fracture.MOD_NAME)
+            fmod = fracture.get_mod(s.source_object)
             if fmod is not None:
                 fracture.read_params(fmod, s.fracture)
                 from . import runtime
@@ -374,14 +383,39 @@ def new_data_mesh(name):
     return me
 
 
+def helpers_collection(ob):
+    """Collection "<nome> Helpers" ao lado do MoGraph: Empties de falloff, alvos, Tracer…"""
+    name = f"{ob.name} Helpers"
+    parent = ob.users_collection[0] if ob.users_collection else bpy.context.scene.collection
+    coll = None
+    for c in parent.children:
+        if c.get("nmg_helpers_of") == ob.name or c.name == name:
+            coll = c
+            break
+    if coll is None:
+        coll = bpy.data.collections.new(name)
+        parent.children.link(coll)
+    coll["nmg_helpers_of"] = ob.name
+    return coll
+
+
+def link_helper(ob, helper):
+    """Põe o objeto auxiliar na collection de helpers do MoGraph."""
+    coll = helpers_collection(ob)
+    if helper.name not in coll.objects:
+        coll.objects.link(helper)
+    return helper
+
+
 def create_output_object(name, pieces_coll, collection, matrix):
     me = new_data_mesh(f"NMG_{name}_live")
     ob = bpy.data.objects.new(name, me)
     collection.objects.link(ob)
     ob.matrix_world = matrix
-    mod = ob.modifiers.new("NMG Output", "NODES")
+    mod = ob.modifiers.new(MOD_NAME, "NODES")
     mod.node_group = get_tree()
     mod.show_in_editmode = False
+    mod.show_expanded = False
     set_inputs(ob, pieces=pieces_coll, count=0, frame_start=1, frame_count=1)
     s = ob.nakan_mograph
     s.is_output = True

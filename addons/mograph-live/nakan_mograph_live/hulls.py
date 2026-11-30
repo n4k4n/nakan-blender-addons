@@ -41,7 +41,7 @@ def hull_of_points(co):
         L = np.linalg.norm(nrm, axis=1)
         nrm = nrm[L > 1e-9] / L[L > 1e-9][:, None]
         if len(nrm) < 3:
-            raise ValueError("hull achatado")
+            raise ValueError("flat hull")
         return pts, nrm
     except Exception:
         lo, hi = co.min(0), co.max(0)

@@ -55,21 +55,21 @@ def compile_formula(src):
     try:
         tree = ast.parse(s, mode="eval")
     except SyntaxError as ex:
-        raise FormulaError(f"Fórmula inválida: {ex.msg}") from None
+        raise FormulaError(f"Invalid formula: {ex.msg}") from None
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED):
-            raise FormulaError(f"Não permitido na fórmula: {type(node).__name__}")
+            raise FormulaError(f"Not allowed in the formula: {type(node).__name__}")
         if isinstance(node, ast.Name) and node.id not in _FUNCS and node.id not in _CONST and node.id not in VARS:
-            raise FormulaError(f"Nome desconhecido: {node.id}")
+            raise FormulaError(f"Unknown name: {node.id}")
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCS):
-            raise FormulaError("Só as funções da lista podem ser chamadas")
+            raise FormulaError("Only the listed functions can be called")
         if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)):
-            raise FormulaError("Só números na fórmula")
+            raise FormulaError("Only numbers are allowed in the formula")
     # números inteiros viram float: 9**9**9 estoura em inf na hora, em vez de travar
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
             node.value = float(node.value)
-    code = compile(tree, "<fórmula>", "eval")
+    code = compile(tree, "<formula>", "eval")
     _cache[src] = code
     return code
 
@@ -102,7 +102,7 @@ def evaluate(src, n, ctx=None, points=None, w=None):
         evaluate.last_error = ""
         return v
     except Exception as ex:  # noqa: BLE001 - fórmula do usuário
-        evaluate.last_error = f"Erro na fórmula: {ex}"
+        evaluate.last_error = f"Formula error: {ex}"
         return np.zeros(n)
 
 

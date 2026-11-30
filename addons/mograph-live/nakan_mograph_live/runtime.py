@@ -1,4 +1,4 @@
-"""Estado em memória (não salvo): pipeline com cache por objeto, Live Edit, handlers."""
+"""Estado em memória (não salvo): pipeline com cache por objeto, agendador ao vivo, handlers."""
 import time
 import bpy
 import numpy as np
@@ -14,18 +14,16 @@ FRACTURE_DEBOUNCE = 0.12  # s parado no slider antes de refazer a fratura
 
 
 class _RT:
-    __slots__ = ("pipeline", "names", "dirty", "source_dirty", "live", "stop", "stats",
+    __slots__ = ("pipeline", "names", "dirty", "source_dirty", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
                  "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names",
-                 "channels")
+                 "channels", "time_dep", "src_dynamic")
 
     def __init__(self):
         self.pipeline = None
         self.names = []
         self.dirty = True
         self.source_dirty = True
-        self.live = False
-        self.stop = False
         self.stats = {}
         self.fracture_dirty = False
         self.fracture_t = 0.0
@@ -42,6 +40,8 @@ class _RT:
         self.edit_t = 0.0             # última edição do usuário (arrastar slider)
         self.preroll_pending = False  # pré-roll adiado até o slider parar
         self.channels = {}            # alvos dos canais da fonte (Inheritance → Canal da fonte)
+        self.time_dep = None          # o resultado depende do frame? (None = recalcular)
+        self.src_dynamic = False      # a fonte pode mudar com o tempo (GN, animação)
 
 
 _state = {}
@@ -60,35 +60,128 @@ def peek(ob):
     return _state.get(ob.session_uid)
 
 
-def mark_dirty(ob):
-    """Mudança feita pelo usuário: refaz e invalida o histórico do Delay/Spring."""
-    r = _state.get(ob.session_uid)
-    if r is not None:
-        r.dirty = True
-        r.hist_invalid = True
-        r.edit_t = time.perf_counter()
+def mark_dirty(ob, user_edit=True):
+    """Mudança feita pelo usuário: refaz e invalida o histórico do Delay/Spring.
+    Num objeto bakeado, o bake fica desatualizado e o viewport volta a mostrar o resultado ao vivo."""
+    s = getattr(ob, "nakan_mograph", None)
+    if s is None or not s.is_output:
+        return
+    r = rt(ob)
+    r.dirty = True
+    r.hist_invalid = True
+    r.time_dep = None
+    r.edit_t = time.perf_counter()
+    if user_edit and s.is_baked and not s.bake_stale and not baking:
+        s.bake_stale = True
+    schedule()
 
 
 def mark_fracture_dirty(ob):
-    r = _state.get(ob.session_uid)
-    if r is not None:
-        r.fracture_dirty = True
-        r.fracture_t = time.perf_counter()
+    r = rt(ob)
+    r.fracture_dirty = True
+    r.fracture_t = time.perf_counter()
+    mark_dirty(ob)
+
+
+def showing_bake(ob):
+    """O viewport toca o bake (e nada precisa ser calculado)."""
+    s = ob.nakan_mograph
+    return bool(s.is_baked and not s.bake_stale and s.bake_mesh is not None)
 
 
 def is_live(ob):
-    r = _state.get(ob.session_uid)
-    return bool(r and r.live)
+    """Este MoGraph recalcula sozinho agora (Live ligado e sem bake em uso)."""
+    s = getattr(ob, "nakan_mograph", None)
+    return bool(s is not None and s.is_output and s.live and not showing_bake(ob))
 
 
 def any_live():
-    return any(r.live for r in _state.values())
+    return any(is_live(ob) for ob in _outputs())
+
+
+# ------------------------------------------------------------------ agendador (sempre ao vivo)
+_scheduled = False
+
+
+def schedule():
+    """Pede um recálculo no próximo ciclo da interface (várias mudanças viram um só cálculo)."""
+    global _scheduled
+    if _scheduled or bpy.app.background:
+        return
+    _scheduled = True
+    bpy.app.timers.register(_process, first_interval=0.0)
+
+
+def _render_running():
+    try:
+        return bpy.app.is_job_running("RENDER")
+    except Exception:
+        return False
+
+
+def _process():
+    """Recalcula os MoGraph com Live ligado que têm algo pendente. Volta a rodar enquanto
+    houver espera (fratura lenta parada no slider, histórico adiado)."""
+    global _scheduled
+    _scheduled = False
+    if baking or _render_running():
+        return 0.2 if (baking or _render_running()) and _pending() else None
+    again = None
+    changed = False
+    for ob in list(_outputs()):
+        if not is_live(ob):
+            continue
+        r = rt(ob)
+        wait = FRACTURE_DEBOUNCE if r.stats.get("fracture_seconds", 0.0) > 0.05 else 0.0
+        if r.fracture_dirty and time.perf_counter() - r.fracture_t < wait:
+            again = 0.03
+            continue
+        if r.preroll_pending:
+            if time.perf_counter() - r.edit_t >= PREROLL_DEFER:
+                r.dirty = True                 # slider parou: refaz o histórico inteiro
+            else:
+                again = 0.05
+        if r.dirty or r.fracture_dirty or r.pipeline is None:
+            try:
+                write_live(ob)
+                changed = True
+            except Exception as e:             # nunca travar a interface
+                r.dirty = False
+                print("Nakan MoGraph Live:", ob.name, e)
+            if r.preroll_pending:
+                again = 0.05
+    if changed:
+        from . import overlay
+        overlay.redraw_all()
+    if again is not None:
+        _scheduled = True
+    return again
+
+
+def _pending():
+    return any(is_live(ob) and (rt(ob).dirty or rt(ob).fracture_dirty) for ob in _outputs())
+
+
+def time_dependent(ob):
+    """O resultado muda com o frame? (parâmetros animados, Empties animados, Delay/Spring,
+    ruído animado, cascata, fonte animada…). Guardado até a próxima edição."""
+    r = rt(ob)
+    if r.time_dep is None:
+        from .ops import needs_per_frame, has_stateful
+        s = ob.nakan_mograph
+        src = s.source_object if s.source_type in {"OBJECT", "POINTS", "TEXT"} else None
+        r.src_dynamic = bool(src is not None and (src.animation_data or src.parent is not None or any(
+            m.type == "NODES" for m in src.modifiers) or src.constraints))
+        try:
+            r.time_dep = bool(needs_per_frame(ob) or has_stateful(ob) or r.src_dynamic)
+        except Exception:
+            r.time_dep = True
+    return r.time_dep
 
 
 def clear_all():
-    for r in _state.values():
-        r.stop = True
     _state.clear()
+    source.clear_cache()
 
 
 # ------------------------------------------------------------------ parâmetros
@@ -508,12 +601,13 @@ def _projector_impl(ob, p, clones, depsgraph, old_proj, old_key):
         if r.proj_key != key:
             to_out = ob.matrix_world.inverted()
             if co.type in {"CURVE", "CURVES"} or (co.type == "MESH" and not len(co.data.polygons)):
+                depsgraph = depsgraph or bpy.context.evaluated_depsgraph_get()
                 a, b = _curve_segments(co, depsgraph, to_out)
                 r.proj = segments_projector(a, b) if len(a) else None
             elif co.type == "MESH":
                 from mathutils.bvhtree import BVHTree
                 from mathutils import Vector
-                bvh = BVHTree.FromObject(co, depsgraph)
+                bvh = BVHTree.FromObject(co, depsgraph or bpy.context.evaluated_depsgraph_get())
                 M = to_out @ co.matrix_world
                 Mi = M.inverted()
 
@@ -535,6 +629,8 @@ def _projector_impl(ob, p, clones, depsgraph, old_proj, old_key):
 def ensure_pipeline(ob, depsgraph=None, force=False):
     r = rt(ob)
     if r.pipeline is None or r.source_dirty or force:
+        if force:
+            source.clear_cache(ob)
         dg = depsgraph or bpy.context.evaluated_depsgraph_get()
         clones, names = source.build_clones(ob, dg)
         if r.pipeline is not None and len(r.pipeline.clones) == len(clones) and not force \
@@ -560,7 +656,7 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     warm:   começa da solução anterior (rápido e contínuo)
     smooth: amortece a mudança por frame (Estabilizar). Padrão = warm.
     """
-    dg = depsgraph or bpy.context.evaluated_depsgraph_get()
+    dg = depsgraph                      # só pede o depsgraph se precisar (avaliar custa ~10 ms)
     r = ensure_pipeline(ob, dg)
     s = ob.nakan_mograph
     proj, pkey = _projector(ob, r, dg) if s.push_apart.enabled else (None, None)
@@ -584,7 +680,7 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     need = (has_state(effs) and (frame - 1) not in r.pipeline.hist) or \
         (dyn is not None and (frame - 1) not in r.pipeline.dyn_hist)
     if need and frame > start and not _in_preroll:
-        if r.live and frame - start > PREROLL_DEFER_FRAMES and time.perf_counter() - r.edit_t < PREROLL_DEFER:
+        if not baking and frame - start > PREROLL_DEFER_FRAMES and time.perf_counter() - r.edit_t < PREROLL_DEFER:
             # arrastando um slider: mostra já (memória começa aqui) e refaz o histórico quando parar
             r.preroll_pending = True
             need = False
@@ -677,7 +773,7 @@ def apply_fracture(ob):
     src = s.source_object
     if src is None:
         return False
-    mod = src.modifiers.get(fracture.MOD_NAME)
+    mod = fracture.get_mod(src)
     if mod is None:
         return False
     fracture.apply_params(mod, s.fracture)
@@ -707,7 +803,7 @@ def migrate_push_to_effector(s):
         return
     if p.random_rotation > 0:
         e = s.effectors.add()
-        e.kind = "RANDOM"; e.name = "Random (rotação)"
+        e.kind = "RANDOM"; e.name = "Random (rotation)"
         e.position = (0, 0, 0); e.scale = (1, 1, 1)
         e.rotation = (p.random_rotation,) * 3; e.seed = p.random_seed
     e = add_push_effector(s)
@@ -797,48 +893,81 @@ def _outputs():
 
 @persistent
 def on_frame_change(scene, depsgraph=None):
-    if baking:
+    """Trocou de frame (play, scrub, render): recalcula na hora os MoGraph ao vivo que dependem do tempo."""
+    if baking or _in_preroll:
         return
-    if not any_live():
-        return
-    for ob in bpy.data.objects:
-        if is_live(ob):
-            rt(ob).dirty = True  # parâmetros podem estar animados
+    for ob in list(_outputs()):
+        if not is_live(ob):
+            continue
+        r = rt(ob)
+        if r.pipeline is not None and not r.dirty and not time_dependent(ob):
+            continue
+        if r.src_dynamic:
+            r.source_dirty = True              # instâncias do GN podem ter mudado neste frame
+        try:
+            write_live(ob)
+        except Exception as e:
+            r.dirty = False
+            print("Nakan MoGraph Live:", ob.name, e)
+        if r.preroll_pending:
+            schedule()                         # histórico longo: completa quando o usuário parar
 
 
 @persistent
 def on_depsgraph_update(scene, depsgraph):
-    """No Live Edit, mover/editar um objeto da collection fonte atualiza os clones."""
+    """Mover/editar a fonte, os pedaços, os Empties de falloff ou os alvos atualiza os clones."""
     from . import gnfx
-    if baking or gnfx.running or not any_live():
+    if baking or gnfx.running or _in_preroll:
         return
+    outs = [ob for ob in _outputs() if is_live(ob)]
+    if not outs:
+        return
+    changed = set()
     for u in depsgraph.updates:
         idd = u.id
         if isinstance(idd, bpy.types.NodeTree):
             gnfx.bump(idd.original.name if idd.original else idd.name)
-    changed = set()
-    for u in depsgraph.updates:
-        idd = u.id
-        if isinstance(idd, bpy.types.Object) and (u.is_updated_transform or u.is_updated_geometry):
+        elif isinstance(idd, bpy.types.Object) and (u.is_updated_transform or u.is_updated_geometry):
             changed.add(idd.original.name)
     if not changed:
         return
-    for ob in _outputs():
-        r = peek(ob)
-        if not (r and r.live) or ob.name in changed:
+    any_dirty = False
+    for ob in outs:
+        if ob.name in changed:
             continue
+        r = rt(ob)
         s = ob.nakan_mograph
         src = s.source_object.name if s.source_type in {"OBJECT", "POINTS", "TEXT"} and s.source_object else None
+        hit = False
         if (src and src in changed) or changed.intersection(r.names):
             r.source_dirty = True
-            r.dirty = True
+            hit = True
         elif changed.intersection(fracture_watched(ob)):
             r.fracture_dirty = True
-            r.dirty = True
+            hit = True
         elif changed.intersection(watched_names(ob)):
+            hit = True
+        if hit:
             r.dirty = True
+            r.time_dep = None
+            any_dirty = True
             if r.last_frame == scene.frame_current:
                 r.hist_invalid = True          # edição do usuário (não é a animação tocando)
+                if s.is_baked and not s.bake_stale:
+                    s.bake_stale = True
+    if any_dirty:
+        schedule()
+
+
+def _refresh_all():
+    for ob in _outputs():
+        r = rt(ob)
+        r.dirty = True
+        r.source_dirty = True
+        r.time_dep = None
+        if showing_bake(ob):
+            show_bake(ob)
+    schedule()
 
 
 @persistent
@@ -846,16 +975,68 @@ def on_load(_):
     clear_all()
 
 
+@persistent
+def on_load_post(_):
+    _refresh_all()
+
+
+@persistent
+def on_undo(*_):
+    clear_all()
+    _refresh_all()
+
+
+# o arquivo é salvo mostrando o bake: o farm renderiza sem o addon
+_swapped = {}
+
+
+@persistent
+def on_save_pre(*_):
+    for ob in _outputs():
+        s = ob.nakan_mograph
+        if s.is_baked and s.bake_mesh is not None and ob.data != s.bake_mesh:
+            _swapped[ob.name] = ob.data
+            show_bake(ob)
+
+
+@persistent
+def on_save_post(*_):
+    for name, me in list(_swapped.items()):
+        ob = bpy.data.objects.get(name)
+        if ob is not None and me is not None:
+            ob.data = me
+            rt(ob).dirty = True
+    _swapped.clear()
+    schedule()
+
+
+_HANDLERS = (("frame_change_post", on_frame_change), ("depsgraph_update_post", on_depsgraph_update),
+             ("load_pre", on_load), ("load_post", on_load_post), ("undo_post", on_undo), ("redo_post", on_undo),
+             ("save_pre", on_save_pre), ("save_post", on_save_post))
+
+
+def _first_refresh():
+    _refresh_all()
+    return None
+
+
 def register():
-    bpy.app.handlers.frame_change_post.append(on_frame_change)
-    bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
-    bpy.app.handlers.load_pre.append(on_load)
+    for name, fn in _HANDLERS:
+        lst = getattr(bpy.app.handlers, name)
+        if fn not in lst:
+            lst.append(fn)
+    if not bpy.app.background:
+        bpy.app.timers.register(_first_refresh, first_interval=0.1)
 
 
 def unregister():
+    global _scheduled
     clear_all()
-    for lst, fn in ((bpy.app.handlers.frame_change_post, on_frame_change),
-                    (bpy.app.handlers.depsgraph_update_post, on_depsgraph_update),
-                    (bpy.app.handlers.load_pre, on_load)):
+    for name, fn in _HANDLERS:
+        lst = getattr(bpy.app.handlers, name)
         while fn in lst:
             lst.remove(fn)
+    for fn in (_process, _first_refresh):
+        if bpy.app.timers.is_registered(fn):
+            bpy.app.timers.unregister(fn)
+    _scheduled = False

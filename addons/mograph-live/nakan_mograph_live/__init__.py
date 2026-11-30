@@ -7,6 +7,7 @@ _modules = (props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx,
 def register():
     for m in _modules:
         m.register()
+    overlay.enable()
 
 
 def unregister():

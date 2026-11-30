@@ -43,41 +43,34 @@ def _coll_contains(parent, child):
 # ------------------------------------------------------------------ Gerar
 class NMG_OT_generate(bpy.types.Operator):
     bl_idname = "nakan_mograph.generate"
-    bl_label = "Gerar"
-    bl_description = ("Cria um objeto MoGraph a partir dos pedaços do objeto ativo ou dos objetos "
-                      "de uma collection. O original fica intacto (só é ocultado)")
+    bl_label = "Generate"
+    bl_description = ("Creates a MoGraph object from the pieces of the active object or the objects of a collection. "
+                      "The original stays untouched (it is only hidden)")
     bl_options = {"REGISTER", "UNDO"}
-
-    start_live: bpy.props.BoolProperty(default=True, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
         sc = context.scene.nakan_mograph
         if sc.source_type == "TEXT":
             src = context.object
             if src is None or src.type not in {"FONT", "CURVE", "MESH"} or src.nakan_mograph.is_output:
-                self.report({"ERROR"}, "Selecione um objeto de Texto (ou a curva/malha do logo).")
+                self.report({"ERROR"}, "Select a Text object (or the curve or mesh of the logo).")
                 return {"CANCELLED"}
             from . import textgen
             ob, dt = textgen.create_output(context, src)
             n = len(ob.nakan_mograph.pieces_collection.objects)
-            self.report({"INFO"}, f"{ob.nakan_mograph.get('nmg_parts', n)} partes · {n} clones · {dt or 0:.2f} s")
-            if self.start_live and context.window is not None and not bpy.app.background:
-                try:
-                    with context.temp_override(object=ob, active_object=ob):
-                        bpy.ops.nakan_mograph.live_edit("INVOKE_DEFAULT")
-                except RuntimeError:
-                    pass
+            self.report({"INFO"}, f"{ob.nakan_mograph.get('nmg_parts', n)} parts · {n} clones · {dt or 0:.2f} s")
+            runtime.mark_dirty(ob, user_edit=False)
             return {"FINISHED"}
         if sc.source_type == "FRACTURE":
             # a fratura é só mais um tipo de gerador
             with context.temp_override(object=context.object, active_object=context.object):
-                return bpy.ops.nakan_mograph.fracture("EXEC_DEFAULT" if not self.start_live else "INVOKE_DEFAULT")
+                return bpy.ops.nakan_mograph.fracture("EXEC_DEFAULT")
         t0 = time.perf_counter()
         target_coll = context.collection or context.scene.collection
         if sc.source_type == "OBJECT":
             src = context.object
             if src is None or src.nakan_mograph.is_output:
-                self.report({"ERROR"}, "Selecione o objeto com os pedaços (não um objeto MoGraph).")
+                self.report({"ERROR"}, "Select the object with the pieces (not a MoGraph object).")
                 return {"CANCELLED"}
             name = f"{src.name}_MoGraph"
             frame = src.matrix_world.copy()
@@ -97,13 +90,13 @@ class NMG_OT_generate(bpy.types.Operator):
         elif sc.source_type == "POINTS":
             src = context.object
             if src is None or src.nakan_mograph.is_output:
-                self.report({"ERROR"}, "Selecione o objeto com os pontos (GN, malha ou curva).")
+                self.report({"ERROR"}, "Select the object with the points (Geometry Nodes, mesh or curve).")
                 return {"CANCELLED"}
             if not source.clone_targets(sc):
-                self.report({"ERROR"}, "Escolha o objeto ou a collection a clonar.")
+                self.report({"ERROR"}, "Choose the object or collection to clone.")
                 return {"CANCELLED"}
             if source.read_points(src, context.evaluated_depsgraph_get()) is None:
-                self.report({"ERROR"}, "O objeto não tem pontos.")
+                self.report({"ERROR"}, "The object has no points.")
                 return {"CANCELLED"}
             name = f"{src.name}_Clones"
             frame = src.matrix_world.copy()
@@ -113,14 +106,14 @@ class NMG_OT_generate(bpy.types.Operator):
         else:
             src_coll = sc.source_collection
             if src_coll is None or not src_coll.all_objects:
-                self.report({"ERROR"}, "Escolha uma collection com objetos.")
+                self.report({"ERROR"}, "Choose a collection with objects.")
                 return {"CANCELLED"}
             name = f"{src_coll.name}_MoGraph"
             frame = Matrix.Identity(4)
             pcoll = source.link_collection_objects(name, src_coll)
             if not pcoll.objects:
                 bpy.data.collections.remove(pcoll)
-                self.report({"ERROR"}, "A collection não tem objetos com geometria.")
+                self.report({"ERROR"}, "The collection has no objects with geometry.")
                 return {"CANCELLED"}
             # a saída não pode ficar dentro da collection que vai ser ocultada
             if _coll_contains(src_coll, target_coll):
@@ -151,110 +144,10 @@ class NMG_OT_generate(bpy.types.Operator):
         runtime.write_live(ob)
         n = len(runtime.rt(ob).pipeline.clones)
         if n == 1 and sc.source_type == "OBJECT":
-            self.report({"WARNING"}, "Só 1 clone: o objeto não tem pedaços. Use 'Fraturar' para quebrá-lo.")
+            self.report({"WARNING"}, "Only 1 clone: the object has no pieces. Use 'Fracture' to break it.")
         else:
-            self.report({"INFO"}, f"{n} clones em {time.perf_counter() - t0:.2f} s")
-        if self.start_live and context.window is not None and not bpy.app.background:
-            # o contexto ainda aponta para o objeto fonte: apontar para a saída
-            try:
-                with context.temp_override(object=ob, active_object=ob):
-                    bpy.ops.nakan_mograph.live_edit("INVOKE_DEFAULT")
-            except RuntimeError as e:
-                self.report({"WARNING"}, f"Live Edit não iniciou: {e}")
+            self.report({"INFO"}, f"{n} clones in {time.perf_counter() - t0:.2f} s")
         return {"FINISHED"}
-
-
-# ------------------------------------------------------------------ Live Edit
-class NMG_OT_live_edit(bpy.types.Operator):
-    bl_idname = "nakan_mograph.live_edit"
-    bl_label = "Live Edit"
-    bl_description = ("Liga/desliga o modo ao vivo: qualquer mudança nos parâmetros atualiza na hora. "
-                      "Esc sai do modo")
-
-    _timer = None
-    _ob_name = ""
-
-    @classmethod
-    def poll(cls, context):
-        return active_output(context) is not None and not runtime.baking
-
-    def invoke(self, context, event):
-        ob = active_output(context)
-        r = runtime.rt(ob)
-        if r.live:
-            r.stop = True          # o modal que já está rodando encerra
-            return {"FINISHED"}
-        r.live = True
-        r.stop = False
-        r.dirty = True
-        r.source_dirty = True
-        self._ob_name = ob.name
-        self._ob = ob
-        self._timer = context.window_manager.event_timer_add(1 / 60, window=context.window)
-        context.window_manager.modal_handler_add(self)
-        overlay.enable()
-        self._tick(context)
-        return {"RUNNING_MODAL"}
-
-    def _finish(self, context):
-        if self._timer is not None:
-            context.window_manager.event_timer_remove(self._timer)
-            self._timer = None
-        ob = bpy.data.objects.get(self._ob_name)
-        if ob is not None:
-            r = runtime.peek(ob)
-            if r:
-                r.live = False
-                r.stop = False
-            if ob.nakan_mograph.is_baked:
-                runtime.show_bake(ob)
-        if not runtime.any_live():
-            overlay.disable()
-        overlay.redraw_all()
-
-    def _tick(self, context):
-        ob = bpy.data.objects.get(self._ob_name)
-        if ob is None or not ob.nakan_mograph.is_output:
-            return False
-        r = runtime.rt(ob)
-        # fratura rápida (< 50 ms): refaz a cada passo do slider; lenta: espera o slider parar
-        wait = runtime.FRACTURE_DEBOUNCE if r.stats.get("fracture_seconds", 0.0) > 0.05 else 0.0
-        if r.fracture_dirty and time.perf_counter() - r.fracture_t < wait:
-            return True
-        if r.preroll_pending and time.perf_counter() - r.edit_t >= runtime.PREROLL_DEFER:
-            r.dirty = True                     # slider parou: agora refaz o histórico inteiro
-        if r.dirty or r.fracture_dirty:
-            runtime.write_live(ob)
-            overlay.redraw_all()
-        return True
-
-    def modal(self, context, event):
-        try:
-            return self._modal(context, event)
-        except Exception as e:
-            self.report({"ERROR"}, f"Live Edit encerrado: {e}")
-            self._finish(context)
-            return {"CANCELLED"}
-
-    def _modal(self, context, event):
-        ob = bpy.data.objects.get(self._ob_name)
-        r = runtime.peek(ob) if ob else None
-        if ob is None or r is None or r.stop or not r.live:
-            self._finish(context)
-            return {"FINISHED"}
-        if event.type == "ESC" and event.value == "PRESS":
-            self._finish(context)
-            return {"FINISHED"}
-        if event.type == "TIMER":
-            try:
-                if not self._tick(context):
-                    self._finish(context)
-                    return {"FINISHED"}
-            except Exception as e:  # nunca deixar o modal preso
-                self.report({"ERROR"}, f"Live Edit: {e}")
-                self._finish(context)
-                return {"CANCELLED"}
-        return {"PASS_THROUGH"}
 
 
 # ------------------------------------------------------------------ Bake
@@ -384,8 +277,8 @@ def _slots(Ps, Rs, Ss, Is, Cs, IDs, As):
 class NMG_OT_bake(bpy.types.Operator):
     bl_idname = "nakan_mograph.bake"
     bl_label = "Bake"
-    bl_description = ("Avalia a pilha frame a frame e guarda o resultado dentro do .blend. "
-                      "A timeline fica leve e o farm renderiza sem o addon. Esc cancela")
+    bl_description = ("Evaluates the stack frame by frame and stores the result in the .blend. The timeline plays light"
+                      " and render farms render without the add-on. Esc cancels")
 
     _timer = None
 
@@ -400,8 +293,6 @@ class NMG_OT_bake(bpy.types.Operator):
         ob = active_output(context)
         s = ob.nakan_mograph
         r = runtime.rt(ob)
-        if r.live:
-            r.stop = True
         if r.fracture_dirty:
             runtime.apply_fracture(ob)
             r.fracture_dirty = False
@@ -480,6 +371,7 @@ class NMG_OT_bake(bpy.types.Operator):
         extra = {k: v.reshape((-1,) + v.shape[2:]) for k, v in extra.items()}
         output.write_frames(s.bake_mesh, P, R, S, I, C, extra, alive)
         s.is_baked = True
+        s.bake_stale = False
         s.baked_start = self.start
         s.baked_count = len(self.frames)
         runtime.show_bake(ob)
@@ -529,7 +421,7 @@ class NMG_OT_bake(bpy.types.Operator):
             ob = bpy.data.objects.get(self.ob_name)
             if ob is not None and ob.nakan_mograph.is_baked:
                 runtime.show_bake(ob)
-            self.report({"WARNING"}, "Bake cancelado")
+            self.report({"WARNING"}, "Bake canceled")
             return {"CANCELLED"}
         if event.type == "TIMER":
             try:
@@ -542,7 +434,7 @@ class NMG_OT_bake(bpy.types.Operator):
             if done:
                 n = self._commit(context)
                 self.report({"INFO"}, f"Bake: {n} frame(s)" + ("" if self.per_frame else
-                            " (nada animado: 1 frame vale para toda a timeline)"))
+                            " (nothing animated: 1 frame covers the whole timeline)"))
                 return {"FINISHED"}
             return {"RUNNING_MODAL"}
         return {"RUNNING_MODAL"}
@@ -550,8 +442,8 @@ class NMG_OT_bake(bpy.types.Operator):
 
 class NMG_OT_clear_bake(bpy.types.Operator):
     bl_idname = "nakan_mograph.clear_bake"
-    bl_label = "Limpar bake"
-    bl_description = "Apaga o bake e volta a mostrar o último resultado ao vivo"
+    bl_label = "Clear Bake"
+    bl_description = "Deletes the bake and goes back to the live result"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -564,6 +456,7 @@ class NMG_OT_clear_bake(bpy.types.Operator):
         s = ob.nakan_mograph
         me = s.bake_mesh
         s.is_baked = False
+        s.bake_stale = False
         s.baked_count = 0
         s.bake_mesh = None
         runtime.write_live(ob)
@@ -575,8 +468,8 @@ class NMG_OT_clear_bake(bpy.types.Operator):
 # ------------------------------------------------------------------ outros
 class NMG_OT_refresh_source(bpy.types.Operator):
     bl_idname = "nakan_mograph.refresh_source"
-    bl_label = "Atualizar fonte"
-    bl_description = "Relê os objetos/pedaços da fonte (posições, tamanhos e objetos novos na collection)"
+    bl_label = "Refresh Source"
+    bl_description = "Re-reads the source objects or pieces (positions, sizes and new objects in the collection)"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -608,8 +501,8 @@ class NMG_OT_refresh_source(bpy.types.Operator):
 
 class NMG_OT_toggle_original(bpy.types.Operator):
     bl_idname = "nakan_mograph.toggle_original"
-    bl_label = "Mostrar/ocultar original"
-    bl_description = "Mostra ou oculta o objeto/collection original"
+    bl_label = "Show/Hide Original"
+    bl_description = "Shows or hides the original object or collection"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -624,9 +517,9 @@ class NMG_OT_toggle_original(bpy.types.Operator):
 
 class NMG_OT_realize(bpy.types.Operator):
     bl_idname = "nakan_mograph.realize"
-    bl_label = "Realizar"
-    bl_description = ("Converte o frame atual em objetos reais, numa collection nova "
-                      "(as malhas são compartilhadas com os pedaços)")
+    bl_label = "Realize"
+    bl_description = ("Turns the current frame into real objects in a new collection (the meshes are shared with the "
+                      "pieces)")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -642,11 +535,11 @@ class NMG_OT_realize(bpy.types.Operator):
         else:
             data = output.read_frame(s.live_mesh, len(s.live_mesh.vertices), 0)
         if data is None:
-            self.report({"ERROR"}, "Nada para realizar.")
+            self.report({"ERROR"}, "Nothing to realize.")
             return {"CANCELLED"}
         pos, rot, scl, ind = data
         objs = source.ordered_objects(s.pieces_collection)
-        coll = bpy.data.collections.new(f"{ob.name}_Realizado")
+        coll = bpy.data.collections.new(f"{ob.name}_Realized")
         (ob.users_collection[0] if ob.users_collection else context.scene.collection).children.link(coll)
         mw = ob.matrix_world
         for k in range(len(pos)):
@@ -658,11 +551,11 @@ class NMG_OT_realize(bpy.types.Operator):
             new.name = f"{ob.name}_{k:04d}"
             coll.objects.link(new)
         ob.hide_set(True)
-        self.report({"INFO"}, f"{len(pos)} objetos em '{coll.name}'")
+        self.report({"INFO"}, f"{len(pos)} objects in '{coll.name}'")
         return {"FINISHED"}
 
 
-classes = (NMG_OT_generate, NMG_OT_live_edit, NMG_OT_bake, NMG_OT_clear_bake,
+classes = (NMG_OT_generate, NMG_OT_bake, NMG_OT_clear_bake,
            NMG_OT_refresh_source, NMG_OT_toggle_original, NMG_OT_realize)
 
 

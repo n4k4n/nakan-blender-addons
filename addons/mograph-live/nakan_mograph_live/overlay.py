@@ -1,34 +1,5 @@
-"""Aviso visual no viewport enquanto o Live Edit está ligado."""
+"""Peso do falloff selecionado desenhado sobre os clones do MoGraph ativo."""
 import bpy
-import blf
-
-_handle = None
-
-
-def _draw():
-    from . import runtime
-    names = []
-    for ob in bpy.data.objects:
-        if runtime.is_live(ob) and ob.nakan_mograph.is_output:
-            names.append(ob.name)
-    if not names:
-        return
-    region = bpy.context.region
-    ui = bpy.context.preferences.view.ui_scale
-    font = 0
-    blf.size(font, 13 * ui)
-    label = ", ".join(names) if len(names) <= 2 else f"{len(names)} objetos"
-    txt = "● LIVE EDIT  " + label + "   (Esc sai)"
-    w, h = blf.dimensions(font, txt)
-    x = (region.width - w) * 0.5
-    y = region.height - 60 * ui
-    blf.color(font, 1.0, 0.25, 0.2, 1.0)
-    blf.enable(font, blf.SHADOW)
-    blf.shadow(font, 3, 0, 0, 0, 0.8)
-    blf.position(font, x, y, 0)
-    blf.draw(font, txt)
-    blf.disable(font, blf.SHADOW)
-
 
 _handle3d = None
 
@@ -51,8 +22,9 @@ def _draw3d():
     import numpy as np
     from gpu_extras.batch import batch_for_shader
     from . import runtime
-    for ob in bpy.data.objects:
-        if not runtime.is_live(ob) or not ob.nakan_mograph.is_output or not ob.nakan_mograph.show_weights:
+    ob = bpy.context.view_layer.objects.active if bpy.context.view_layer else None
+    for ob in ([ob] if ob is not None else []):
+        if not runtime.is_live(ob) or not ob.nakan_mograph.show_weights:
             continue
         r = runtime.peek(ob)
         if r is None or r.last_pos is None:
@@ -79,19 +51,16 @@ def _draw3d():
 
 
 def enable():
-    global _handle, _handle3d
-    if _handle is None:
-        _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), "WINDOW", "POST_PIXEL")
+    global _handle3d
+    if bpy.app.background:
+        return
     if _handle3d is None:
         _handle3d = bpy.types.SpaceView3D.draw_handler_add(_draw3d, (), "WINDOW", "POST_VIEW")
     redraw_all()
 
 
 def disable():
-    global _handle, _handle3d
-    if _handle is not None:
-        bpy.types.SpaceView3D.draw_handler_remove(_handle, "WINDOW")
-        _handle = None
+    global _handle3d
     if _handle3d is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle3d, "WINDOW")
         _handle3d = None

@@ -384,7 +384,7 @@ def _split_tree(group_attr):
 def extract_island_pieces(context, src):
     """Malha sem instâncias → [(malha nova, matriz no mundo)] por ilha/piece_id."""
     if src.type != "MESH":
-        raise RuntimeError("O objeto não gera instâncias e não é uma malha.")
+        raise RuntimeError("The object doesn't make instances and isn't a mesh.")
     dg = context.evaluated_depsgraph_get()
     me_eval = bpy.data.meshes.new_from_object(src.evaluated_get(dg), preserve_all_data_layers=True,
                                               depsgraph=dg)
@@ -413,7 +413,7 @@ def extract_island_pieces(context, src):
         bpy.data.meshes.remove(me_eval)
         bpy.data.node_groups.remove(tree)
     if not pieces:
-        raise RuntimeError("Nenhum pedaço encontrado no objeto.")
+        raise RuntimeError("No pieces found in the object.")
     return pieces
 
 
@@ -626,6 +626,37 @@ def _clones_from_points(out_ob, depsgraph):
     return c, sorted(names)
 
 
+_built = {}
+
+
+def _fingerprint(out_ob, items):
+    """Resumo barato do que foi lido (matrizes, IDs, pesos, atributos, canais, geometria)."""
+    import zlib
+    c = 0
+    parts = [np.asarray(out_ob.matrix_world.inverted() @ out_ob.nakan_mograph.source_object.matrix_world,
+                        dtype=np.float64), _signature(items).encode(), str(bool(getattr(items, "marked", False)))]
+    for kind, key, ref, Ms, pts, ids, wts, rows in items:
+        parts += [Ms, ids, wts]
+    for nm, arr in sorted(getattr(items, "attrs", {}).items()):
+        parts += [nm, arr]
+    for ch, (ids, Ms) in sorted(getattr(items, "channels", {}).items()):
+        parts += [str(ch), ids, Ms]
+    for p in parts:
+        if isinstance(p, str):
+            p = p.encode()
+        elif isinstance(p, np.ndarray):
+            p = np.ascontiguousarray(p).view(np.uint8) if p.dtype != object else repr(p.tolist()).encode()
+        c = zlib.crc32(p, c)
+    return (c, sum(len(it[3]) for it in items))
+
+
+def clear_cache(out_ob=None):
+    if out_ob is None:
+        _built.clear()
+    else:
+        _built.pop(out_ob.session_uid, None)
+
+
 def build_clones(out_ob, depsgraph):
     """Monta os Clones no espaço do objeto de saída."""
     s = out_ob.nakan_mograph
@@ -636,5 +667,12 @@ def build_clones(out_ob, depsgraph):
     if s.source_type == "OBJECT" and s.source_object is not None:
         items = read_instances(s.source_object, depsgraph)
         if items:
-            return _clones_from_instances(out_ob, items, depsgraph)
+            # fonte com GN/animação relida a cada frame: se nada mudou, reaproveita os clones
+            fp = _fingerprint(out_ob, items) if all(it[0] == "mesh" for it in items) else None
+            hit = _built.get(out_ob.session_uid)
+            if fp is not None and hit is not None and hit[0] == fp and s.pieces_collection.get("nmg_sig") == hit[3]:
+                return hit[1], hit[2]
+            clones, names = _clones_from_instances(out_ob, items, depsgraph)
+            _built[out_ob.session_uid] = (fp, clones, names, s.pieces_collection.get("nmg_sig"))
+            return clones, names
     return _clones_from_collection(out_ob, depsgraph)

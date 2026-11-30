@@ -39,7 +39,50 @@ def perlin3(x, y, z, seed=0):
     return lerp(lerp(nx00, nx10, v), lerp(nx01, nx11, v), w)
 
 
-def noise3(pts, scale=1.0, seed=0, time=0.0):
+try:  # pragma: no cover - depende do ambiente
+    import numba as _nb
+    HAVE_NUMBA = True
+except Exception:  # pragma: no cover
+    HAVE_NUMBA = False
+
+if HAVE_NUMBA:
+    @_nb.njit(parallel=True, fastmath=True, cache=True)
+    def _perlin_numba(q, p, G, ox, oy, oz, out):  # pragma: no cover - testado via paridade
+        n = q.shape[0]
+        for k in _nb.prange(n):
+            x = q[k, 0] + ox; y = q[k, 1] + oy; z = q[k, 2] + oz
+            fx = np.floor(x); fy = np.floor(y); fz = np.floor(z)
+            xi = int(fx) & 255; yi = int(fy) & 255; zi = int(fz) & 255
+            xf = x - fx; yf = y - fy; zf = z - fz
+            u = xf * xf * xf * (xf * (xf * 6 - 15) + 10)
+            v = yf * yf * yf * (yf * (yf * 6 - 15) + 10)
+            w = zf * zf * zf * (zf * (zf * 6 - 15) + 10)
+            x1 = (xi + 1) & 255; y1 = (yi + 1) & 255; z1 = (zi + 1) & 255
+            acc = np.empty(8)
+            c = 0
+            for cz in range(2):
+                iz = zi if cz == 0 else z1
+                dz = zf - cz
+                for cy in range(2):
+                    iy = yi if cy == 0 else y1
+                    dy = yf - cy
+                    for cx in range(2):
+                        ix = xi if cx == 0 else x1
+                        dx = xf - cx
+                        h = p[p[p[ix] + iy] + iz] & 15
+                        acc[c] = G[h, 0] * dx + G[h, 1] * dy + G[h, 2] * dz
+                        c += 1
+            a0 = acc[0] + (acc[1] - acc[0]) * u; a1 = acc[2] + (acc[3] - acc[2]) * u
+            a2 = acc[4] + (acc[5] - acc[4]) * u; a3 = acc[6] + (acc[7] - acc[6]) * u
+            b0 = a0 + (a1 - a0) * v; b1 = a2 + (a3 - a2) * v
+            out[k] = b0 + (b1 - b0) * w
+
+
+def noise3(pts, scale=1.0, seed=0, time=0.0, use_numba=True):
     """Ruído 3D nos pontos (N,3), animado por `time`."""
-    q = np.asarray(pts, dtype=np.float64) / max(float(scale), 1e-6)
+    q = np.ascontiguousarray(np.asarray(pts, dtype=np.float64) / max(float(scale), 1e-6))
+    if use_numba and HAVE_NUMBA and len(q) >= 256:
+        out = np.empty(len(q))
+        _perlin_numba(q, _perm(seed), _GRAD, time * 0.37, time * 0.21, time * 0.53, out)
+        return out
     return perlin3(q[:, 0] + time * 0.37, q[:, 1] + time * 0.21, q[:, 2] + time * 0.53, seed)
