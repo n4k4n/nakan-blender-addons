@@ -97,6 +97,47 @@ def default_tolerance(P):
     return float(max(1e-4, round(ext * 0.003, 4)))
 
 
+FRAMES_KEY = "nkpath_frames"
+
+
+def stored_frames(cob, n=None):
+    """Frame of each vertex (without time shifts), kept on the path so editing the easing
+    or moving a point never moves the other points in time. None if not set yet."""
+    v = cob.get(FRAMES_KEY)
+    if v is None:
+        return None
+    v = np.array(list(v), float)
+    if n is not None and len(v) != n:
+        return None
+    return v
+
+
+def set_frames(cob, frames):
+    cob[FRAMES_KEY] = [float(x) for x in frames]
+
+
+def clear_frames(cob):
+    if FRAMES_KEY in cob:
+        del cob[FRAMES_KEY]
+
+
+def ensure_frames(cob):
+    """Freeze the current vertex frames (first time, or after a full retime)."""
+    d = read_curve(cob)
+    if d is None:
+        return None
+    P, HL, HR, r = d
+    cur = stored_frames(cob, len(P))
+    if cur is not None:
+        return cur
+    s = cob.nkpath
+    base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
+    base = np.asarray(base, float)
+    base[0], base[-1] = s.frame_start, s.frame_end
+    set_frames(cob, base)
+    return base
+
+
 def evaluate(cob):
     """(frames, world positions per frame, frame at each vertex, tangents) or None."""
     s = cob.nkpath
@@ -104,7 +145,8 @@ def evaluate(cob):
     if data is None:
         return None
     P, HL, HR, r, t = data
-    return core.timing(P, HL, HR, r, s.frame_start, s.frame_end, time_offsets(cob, t), s.retime_mode == "RIPPLE")
+    return core.timing(P, HL, HR, r, s.frame_start, s.frame_end, time_offsets(cob, t), s.retime_mode == "RIPPLE",
+                       base=stored_frames(cob, len(P)))
 
 
 def parent_matches(cob, ob, bone):
@@ -174,6 +216,12 @@ def sync(cob):
     global _busy
     if not can_drive(cob):
         return False
+    if stored_frames(cob) is None:
+        _busy = True
+        try:
+            ensure_frames(cob)
+        finally:
+            _busy = False
     res = evaluate(cob)
     if res is None:
         return False
@@ -218,15 +266,18 @@ def _snapshot(cob):
         return
     _sp, P, HL, HR, r = d
     s = cob.nkpath
-    base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
+    base = stored_frames(cob, len(P))
+    if base is None:
+        base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
     _snap[cob.name] = (P.copy(), np.asarray(base, float).copy())
 
 
 def keep_frames_after_delete(cob):
     """Adding or deleting points must not move the others in time: the points that were
-    already there keep their frames (the radii are refit), a new point lands where it
-    naturally falls. Deleting an end point moves the start or end of the animation to the
-    frame of the new end point."""
+    already there keep their frames, a new point between two others lands where it falls
+    on that stretch. Deleting an end point moves the start or end of the animation to the
+    frame of the new end point; extruding past an end makes it longer at the same speed.
+    The radii (your easing) are not touched."""
     old = _snap.get(cob.name)
     d = _local_points(cob)
     if old is None or d is None:
@@ -236,10 +287,7 @@ def keep_frames_after_delete(cob):
     n = len(P)
     if n == len(oP) or n < 2:
         return False
-    # match points that did not move, in order; the rest are new (or were deleted)
-    s = cob.nkpath
-    now, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
-    target = np.asarray(now, float).copy()
+    target = np.full(n, np.nan)
     j, matched = 0, 0
     kept = np.zeros(n, bool)
     for i in range(n):
@@ -250,9 +298,15 @@ def keep_frames_after_delete(cob):
             target[i] = obase[k]; j = k + 1; matched += 1; kept[i] = True
     if matched < min(n, len(oP)) - 1 or matched < 2:
         return False              # the points moved too: not an add/delete, leave it alone
-    # points added past the ends (extrude): the animation grows at the speed of the end stretch
-    L = core.segment_lengths(P, HL, HR)
     ki = np.nonzero(kept)[0]
+    Wv = core.vertex_w(P, HL, HR, r)
+    # new points between two kept ones: where they fall on that stretch
+    for a, b in zip(ki[:-1], ki[1:]):
+        for i in range(a + 1, b):
+            f = (Wv[i] - Wv[a]) / max(Wv[b] - Wv[a], 1e-12)
+            target[i] = target[a] + f * (target[b] - target[a])
+    # past the ends (extrude): the animation grows at the speed of the end stretch
+    L = core.segment_lengths(P, HL, HR)
     a, b = ki[-2], ki[-1]
     v_end = L[a:b].sum() / max(target[b] - target[a], 1e-6)
     for i in range(b + 1, n):
@@ -261,22 +315,17 @@ def keep_frames_after_delete(cob):
     v_start = L[a:b].sum() / max(target[b] - target[a], 1e-6)
     for i in range(a - 1, -1, -1):
         target[i] = target[i + 1] - max(L[i] / max(v_start, 1e-9), 1.0)
-    # new points between two kept ones: same relative spot, inside their (kept) frames
-    for i in range(1, n - 1):
-        lo, hi = target[i - 1], target[i + 1]
-        if not lo < target[i] < hi:
-            target[i] = 0.5 * (lo + hi)
-    if (np.diff(target) <= 0).any():
+    if np.isnan(target).any() or (np.diff(target) <= 0).any():
         return False
+    s = cob.nkpath
     global _busy
     _busy = True
     try:
         start, end = int(round(target[0])), int(round(target[-1]))
-        if (start, end) != (s.frame_start, s.frame_end) and end > start:
+        if end > start and (start, end) != (s.frame_start, s.frame_end):
             s.frame_start, s.frame_end = start, end
-        target = target.copy(); target[0], target[-1] = s.frame_start, s.frame_end
-        sp.bezier_points.foreach_set("radius", core.fit_radii(P, HL, HR, target))
-        cob.data.update_tag()
+        target[0], target[-1] = s.frame_start, s.frame_end
+        set_frames(cob, target)
     finally:
         _busy = False
     return True
@@ -550,8 +599,8 @@ def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_hand
     r = get("radius", 1)
     sel = np.array([p.select_control_point for p in bp], bool)
     movable = sel if (only_selected and sel[1:-1].any()) else None
-    # frame of each point without the time shifts: what the radii must keep
-    base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
+    # every point keeps its frame (stored on the path); the radii (easing) stay as they are
+    ensure_frames(cob)
     if keep_points:
         P2 = P
         HLn, HRn = core.natural_handles(P)
@@ -572,7 +621,7 @@ def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_hand
             HR2 = np.where(touch[:, None], HR2, HR + (P2 - P))
     else:
         HL2, HR2 = HL + (P2 - P), HR + (P2 - P)
-    r2 = core.fit_radii(P2, HL2, HR2, base)
+    r2 = r
     global _busy
     _busy = True
     try:

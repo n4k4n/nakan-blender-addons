@@ -13,7 +13,8 @@ def _data(cob):
         return None
     s = cob.nkpath
     key = (cob.name, d[0].tobytes(), d[1].tobytes(), d[2].tobytes(), d[3].tobytes(), d[4].tobytes(), s.frame_start,
-           s.frame_end, s.retime_mode, s.frames_per_degree, tuple(cob.matrix_world.col[3]))
+           s.frame_end, s.retime_mode, s.frames_per_degree, tuple(cob.matrix_world.col[3]),
+           tuple(path.stored_frames(cob) if path.stored_frames(cob) is not None else ()))
     hit = _cache.get(cob.name)
     if hit is not None and hit[0] == key:
         return hit[1]
@@ -62,8 +63,54 @@ def draw_view():
             gpu.state.point_size_set(9.0)
             sh.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
             batch_for_shader(sh, "POINTS", {"pos": [tuple(pos[i])]}).draw(sh)
+    _draw_proportional(context, sh, batch_for_shader)
     gpu.state.point_size_set(1.0)
     gpu.state.blend_set("NONE")
+
+
+def proportional_weights(context, cob):
+    """How much each point follows the selected ones (1 = fully), as Alt+S and Ctrl+T will
+    apply it. None when proportional editing is off."""
+    from . import core, retime
+    ts = context.scene.tool_settings
+    if not ts.use_proportional_edit:
+        return None
+    sel, d = retime._selected_and_dist(cob, cob.nkpath.along_path)
+    if not sel.any():
+        return None
+    w = core.falloff_weight(d, ts.proportional_size, ts.proportional_edit_falloff)
+    w[sel] = 1.0
+    return w
+
+
+def _draw_proportional(context, sh, batch_for_shader):
+    """Edit Mode + proportional on: points coloured by influence, red = fully, black = not."""
+    import gpu
+    import numpy as np
+    ob = context.active_object
+    if (ob is None or context.mode != "EDIT_CURVE" or ob.type != "CURVE" or not ob.nkpath.is_path
+            or not len(ob.data.splines)):
+        return
+    try:
+        w = proportional_weights(context, ob)
+    except Exception:
+        return
+    if w is None:
+        return
+    sp = ob.data.splines[0]
+    n = len(sp.bezier_points)
+    co = np.empty(n * 3); sp.bezier_points.foreach_get("co", co); co = co.reshape(-1, 3)
+    M = np.array(ob.matrix_world)
+    co = co @ M[:3, :3].T + M[:3, 3]
+    gpu.state.point_size_set(13.0)
+    sh.bind()
+    # outline so black points stay visible on a dark background
+    sh.uniform_float("color", (0.75, 0.75, 0.75, 0.9))
+    batch_for_shader(sh, "POINTS", {"pos": [tuple(p) for p in co]}).draw(sh)
+    gpu.state.point_size_set(10.0)
+    for p, x in zip(co, np.clip(w, 0.0, 1.0)):
+        sh.uniform_float("color", (0.05 + 0.95 * x, 0.05 * (1 - x), 0.05 * (1 - x), 1.0))
+        batch_for_shader(sh, "POINTS", {"pos": [tuple(p)]}).draw(sh)
 
 
 def draw_px():

@@ -29,8 +29,14 @@ def _along_changed(self, context):
 
 
 def _frames_changed(self, context):
-    if self.frame_end <= self.frame_start:
+    if self.frame_end <= self.frame_start or path._busy:
         return
+    ob = self.id_data
+    f = path.stored_frames(ob)
+    if f is not None and len(f) >= 2 and f[-1] > f[0]:
+        # stretch the points' frames into the new range, keeping their spacing
+        new = self.frame_start + (f - f[0]) / (f[-1] - f[0]) * (self.frame_end - self.frame_start)
+        path.set_frames(ob, new)
     _resync(self, context)
 
 
@@ -49,7 +55,7 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     show_frames: BoolProperty(name="Show Frames", default=True,
                               description="Draw a dot per frame along the curve and the frame at each point")
     rough_action: PointerProperty(type=bpy.types.Action, name="Rough Animation")
-    retime_mode: EnumProperty(name="Time Shift", update=_resync, items=[
+    retime_mode: EnumProperty(name="Time Shift", default="LOCAL", update=_resync, items=[
         ("RIPPLE", "Ripple", "The points after the ones you shift move by the same amount"),
         ("LOCAL", "Local", "Only the selected points move (and their proportional falloff). Neighbors move only when bumped"),
     ])
@@ -170,7 +176,7 @@ class NKPATH_OT_update(bpy.types.Operator):
 class NKPATH_OT_even_speed(bpy.types.Operator):
     bl_idname = "nkpath.even_speed"
     bl_label = "Even Speed"
-    bl_description = "Set every point radius to 1: constant speed along the whole path"
+    bl_description = "Constant speed along the whole path: every radius back to 1, time shifts cleared, and the points' frames spread by length"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -182,7 +188,9 @@ class NKPATH_OT_even_speed(bpy.types.Operator):
         sp = c.data.splines[0]
         sp.bezier_points.foreach_set("radius", np.ones(len(sp.bezier_points)))
         sp.bezier_points.foreach_set("tilt", np.zeros(len(sp.bezier_points)))
+        path.clear_frames(c)          # frames follow the length again: constant speed
         c.data.update_tag()
+        path.ensure_frames(c)
         path.sync(c)
         return {"FINISHED"}
 
@@ -210,6 +218,7 @@ class NKPATH_OT_match_timing(bpy.types.Operator):
         c.data.splines[0].bezier_points.foreach_set("radius", r)
         c.data.splines[0].bezier_points.foreach_set("tilt", np.zeros(len(r)))
         c.nkpath.frame_start, c.nkpath.frame_end = int(kt[0]), int(kt[-1])
+        path.set_frames(c, kt)
         c.data.update_tag()
         path.sync(c)
         return {"FINISHED"}
@@ -614,7 +623,7 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         col.prop(s, "frame_end", text="End")
         if s.written_end > s.written_start and (s.written_start, s.written_end) != (s.frame_start, s.frame_end):
             _wrap(layout, context, f"With time shifts the keys go from {s.written_start} to {s.written_end}.", "TIME")
-        _wrap(layout, context, "Alt+S on a point: bigger radius = slower around it.", "IPO_EASE_IN_OUT")
+        _wrap(layout, context, "Alt+S on a point: bigger radius = slower around it. Only the easing changes: every point stays on its frame.", "IPO_EASE_IN_OUT")
         _proportional_row(layout, context)
         col = layout.column(align=True)
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
@@ -629,11 +638,12 @@ class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
         layout = self.layout
         s = _active_path(context).nkpath
         _wrap(layout, context, "Ctrl+T on points drags them earlier or later in time.", "TIME")
+        _wrap(layout, context, "With proportional on (O), points turn red by how much they will move. Mouse wheel during Ctrl+T or Alt+S: size.")
         layout.row().prop(s, "retime_mode", expand=True)
         if s.retime_mode == "RIPPLE":
-            _wrap(layout, context, "The points after them move too.")
+            _wrap(layout, context, "The points after them move too, by the same amount.")
         else:
-            _wrap(layout, context, "Only the selected points move. Neighbors are pushed when bumped.")
+            _wrap(layout, context, "Only the selected points move (plus the proportional falloff). A neighbor moves only when bumped.")
         _proportional_row(layout, context)
         layout.prop(s, "frames_per_degree")
         layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
@@ -680,7 +690,8 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
         for icon, text in (("EDITMODE_HLT", "Tab: edit points and handles"),
                            ("IPO_EASE_IN_OUT", "Alt+S: easing (radius)"),
                            ("TIME", "Ctrl+T: shift in time"),
-                           ("PROP_ON", "O: proportional, wheel: size"),
+                           ("PROP_ON", "O: proportional (red = moves more)"),
+                           ("MOUSE_MMB", "Wheel during Alt+S/Ctrl+T: size"),
                            ("CON_FOLLOWPATH", "Along the Path: neighbours first")):
             col.label(text=text, icon=icon)
 

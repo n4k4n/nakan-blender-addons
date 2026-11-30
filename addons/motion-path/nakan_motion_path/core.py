@@ -107,8 +107,10 @@ def resolve_times(T, drive, gap=1.0):
     return D
 
 
-def vertex_times(P, HL, HR, radii, start, end, offsets=None, ripple=True, gap=1.0):
-    """Frame de cada vértice: base (radius, duração start→end) + deslocamento absoluto (Ctrl+T)."""
+def vertex_times(P, HL, HR, radii, start, end, offsets=None, ripple=True, gap=1.0, base=None):
+    """Frame de cada vértice: base + deslocamento absoluto (Ctrl+T). A base é a guardada
+    no path (cada vértice tem o seu frame, o radius só faz o easing dentro dos trechos)
+    ou, sem ela, a distribuída pelo radius ao longo de start→end."""
     pos, seg, frac, s = dense(P, HL, HR)
     rho = _rho(radii, seg, frac)
     ds = np.diff(s)
@@ -116,14 +118,17 @@ def vertex_times(P, HL, HR, radii, start, end, offsets=None, ripple=True, gap=1.
     Wt = W[-1] if W[-1] > 0 else 1.0
     K = len(P)
     vidx = np.r_[0, [np.nonzero(seg == k - 1)[0][-1] for k in range(1, K - 1)], len(pos) - 1] if K > 2 else np.array([0, len(pos) - 1])
-    T0 = start + (end - start) * W[vidx] / Wt
+    if base is not None and len(base) == K and (np.diff(np.asarray(base, float)) > 0).all():
+        T0 = np.asarray(base, float)
+    else:
+        T0 = start + (end - start) * W[vidx] / Wt
     off = np.zeros(K) if offsets is None else np.asarray(offsets, float)
     # deslocamentos absolutos por vértice (o ripple é feito pela ferramenta de tempo ao editar)
     D = resolve_times(T0 + off, off, gap)
     return D, (pos, W, vidx)
 
 
-def timing(P, HL, HR, radii, start, end, offsets=None, ripple=True):
+def timing(P, HL, HR, radii, start, end, offsets=None, ripple=True, base=None):
     """Posição por frame e o frame em que passa por cada vértice.
 
     Os vértices ficam nos seus frames (base pelo radius + deslocamento do Ctrl+T); dentro
@@ -134,7 +139,7 @@ def timing(P, HL, HR, radii, start, end, offsets=None, ripple=True):
     if len(P) < 2 or end <= start:
         p = P[0] if len(P) else np.zeros(3)
         return frames, np.repeat(p[None], len(frames), 0), np.full(len(P), float(start)), np.zeros((len(frames), 3))
-    D, (pos, W, vidx) = vertex_times(P, HL, HR, radii, start, end, offsets, ripple)
+    D, (pos, W, vidx) = vertex_times(P, HL, HR, radii, start, end, offsets, ripple, base=base)
     frames = np.arange(int(np.floor(D[0] + 1e-6)), int(np.ceil(D[-1] - 1e-6)) + 1)
     u = np.interp(frames, D, W[vidx])                # frame → "tempo de arco" (radius) no trecho
     j = np.interp(u, W, np.arange(len(W)))
@@ -520,3 +525,13 @@ def blend_handles(P, HL, HR, HL2, HR2, t):
         outR[k] = P[k] + d * lr
         outL[k] = P[k] - d * ll
     return outL, outR
+
+
+def vertex_w(P, HL, HR, radii):
+    """'Arc time' (radius-weighted length) at each vertex, to place new points in time."""
+    pos, seg, frac, s = dense(P, HL, HR)
+    rho = _rho(radii, seg, frac)
+    W = np.r_[0.0, np.cumsum(np.diff(s) * (rho[1:] + rho[:-1]) * 0.5)]
+    K = len(P)
+    vidx = np.r_[0, [np.nonzero(seg == k - 1)[0][-1] for k in range(1, K - 1)], len(pos) - 1] if K > 2 else np.array([0, len(pos) - 1])
+    return W[vidx]
