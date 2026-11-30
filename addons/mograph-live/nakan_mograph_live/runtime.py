@@ -1,0 +1,825 @@
+"""Estado em memória (não salvo): pipeline com cache por objeto, Live Edit, handlers."""
+import time
+import bpy
+import numpy as np
+from bpy.app.handlers import persistent
+
+from .engine import PushParams, Pipeline, segments_projector, FalloffSpec, EffectorSpec, DynParams
+from . import output, source
+
+PREROLL_DEFER = 0.3            # s sem mexer antes de refazer o histórico (Delay/Spring/Freeze/dinâmica)
+PREROLL_DEFER_FRAMES = 8       # pré-roll curto não precisa adiar
+LIVE_TIME_BUDGET = 0.1   # s, teto do Push Apart por atualização no Live Edit
+FRACTURE_DEBOUNCE = 0.12  # s parado no slider antes de refazer a fratura
+
+
+class _RT:
+    __slots__ = ("pipeline", "names", "dirty", "source_dirty", "live", "stop", "stats",
+                 "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
+                 "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names")
+
+    def __init__(self):
+        self.pipeline = None
+        self.names = []
+        self.dirty = True
+        self.source_dirty = True
+        self.live = False
+        self.stop = False
+        self.stats = {}
+        self.fracture_dirty = False
+        self.fracture_t = 0.0
+        self.last_frame = None
+        self.proj = None
+        self.proj_key = None
+        self.last_pos = None
+        self.last_weights = []
+        self.hist_invalid = True
+        self.spec_map = []
+        self.last_rot = None
+        self.last_scl = None
+        self.weight_names = []
+        self.edit_t = 0.0             # última edição do usuário (arrastar slider)
+        self.preroll_pending = False  # pré-roll adiado até o slider parar
+
+
+_state = {}
+baking = False
+
+
+def rt(ob):
+    key = ob.session_uid
+    r = _state.get(key)
+    if r is None:
+        r = _state[key] = _RT()
+    return r
+
+
+def peek(ob):
+    return _state.get(ob.session_uid)
+
+
+def mark_dirty(ob):
+    """Mudança feita pelo usuário: refaz e invalida o histórico do Delay/Spring."""
+    r = _state.get(ob.session_uid)
+    if r is not None:
+        r.dirty = True
+        r.hist_invalid = True
+        r.edit_t = time.perf_counter()
+
+
+def mark_fracture_dirty(ob):
+    r = _state.get(ob.session_uid)
+    if r is not None:
+        r.fracture_dirty = True
+        r.fracture_t = time.perf_counter()
+
+
+def is_live(ob):
+    r = _state.get(ob.session_uid)
+    return bool(r and r.live)
+
+
+def any_live():
+    return any(r.live for r in _state.values())
+
+
+def clear_all():
+    for r in _state.values():
+        r.stop = True
+    _state.clear()
+
+
+# ------------------------------------------------------------------ parâmetros
+def push_params_from_effector(e):
+    return PushParams(
+        mode=e.collision, distance=float(e.distance),
+        axis=(e.x_axis, e.y_axis, e.z_axis),
+        influence=(float(e.x_influence), float(e.y_influence), float(e.z_influence)),
+        random_rotation=0.0, random_seed=0, stabilize=float(e.stabilize), max_iterations=int(e.iterations))
+
+
+def push_params(s):
+    p = s.push_apart
+    if not p.enabled:
+        return None
+    return PushParams(
+        mode=p.mode, distance=float(p.distance),
+        axis=(p.x_axis, p.y_axis, p.z_axis),
+        influence=(float(p.x_influence), float(p.y_influence), float(p.z_influence)),
+        random_rotation=float(p.random_rotation), random_seed=int(p.random_seed),
+        stabilize=float(p.stabilize), max_iterations=int(p.iterations))
+
+
+def _time():
+    sc = bpy.context.scene
+    return float(sc.frame_current) + float(getattr(sc, "frame_subframe", 0.0))
+
+
+def _fps():
+    sc = bpy.context.scene
+    return sc.render.fps / max(sc.render.fps_base, 1e-6)
+
+
+def texture_key(img):
+    """Registra a imagem para o motor (pixels em cache) e devolve a chave."""
+    if img is None:
+        return None
+    from .engine import falloff as _fo
+    try:
+        w, h = img.size
+    except Exception:
+        return None
+    if w == 0 or h == 0:
+        return None
+    key = (img.name, int(w), int(h), img.filepath, bool(img.is_dirty), int(getattr(img, "generated_type", "") != ""))
+    if key not in _fo.TEXTURES:
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        for k in [k for k in _fo.TEXTURES if k[0] == img.name]:
+            del _fo.TEXTURES[k]
+        _fo.TEXTURES[key] = px.reshape(h, w, 4).astype(np.float64)
+    return key
+
+
+def _plane_inv(ob, empty):
+    """Matriz mundo(saída) → espaço do Empty (tamanho de exibição = 1)."""
+    to_out = np.array(ob.matrix_world.inverted())
+    size = float(getattr(empty, "empty_display_size", 1.0)) if empty.type == "EMPTY" else 1.0
+    S = np.diag([size, size, size, 1.0])
+    if empty.type == "EMPTY" and empty.empty_display_type == "IMAGE" and empty.data is not None:
+        # Empty de imagem: a imagem desenhada no viewport é exatamente a área usada
+        w, h = empty.data.size if empty.data.size[0] else (1, 1)
+        a = h / max(w, 1)
+        sx, sy = size * 0.5, size * 0.5 * a
+        if a > 1:
+            sx, sy = size * 0.5 / a, size * 0.5
+        S = np.diag([sx, sy, size * 0.5, 1.0])
+        off = np.eye(4); off[0, 3] = (empty.empty_image_offset[0] + 0.5) * size * (1 if a <= 1 else 1 / a)
+        off[1, 3] = (empty.empty_image_offset[1] + 0.5) * size * (a if a <= 1 else 1)
+        S = off @ S
+    M = to_out @ np.array(empty.matrix_world) @ S
+    try:
+        return np.linalg.inv(M)
+    except np.linalg.LinAlgError:
+        return np.eye(4)
+
+
+def gn_key(ob, ei, tree):
+    from .engine import effectors as _ef
+    from . import gnfx
+    key = ("gn", ob.name, ei)
+
+    def cb(pos, rot, scl, col, w, rest, attrs, ids, _ob=ob, _ei=ei, _tree=tree):
+        gnfx.running = True
+        try:
+            return gnfx.run(_ob, _ei, _tree, pos, rot, scl, col, w, rest, attrs, ids)
+        finally:
+            gnfx.running = False
+    _ef.CALLBACKS[key] = cb
+    return key
+
+
+_inherit_guard = set()
+
+
+def inherit_key(ob, src):
+    """Dados de destino do Inheritance (no espaço desta saída), registrados no motor."""
+    from .engine import effectors as _ef
+    to_out = np.array(ob.matrix_world.inverted())
+    frame = bpy.context.scene.frame_current
+    if src.nakan_mograph.is_output:
+        if src.name in _inherit_guard or src == ob:
+            return None
+        r2 = peek(src)
+        if r2 is None or r2.last_pos is None or r2.last_frame != frame or getattr(r2, "last_rot", None) is None:
+            _inherit_guard.add(ob.name)
+            try:
+                p2, q2, s2 = evaluate(src)
+                r2 = rt(src); r2.last_rot = q2; r2.last_scl = s2
+            finally:
+                _inherit_guard.discard(ob.name)
+        P = np.asarray(r2.last_pos); Q = np.asarray(r2.last_rot); S = np.asarray(r2.last_scl)
+        M = to_out @ np.array(src.matrix_world)
+        from .engine.quat import matrix_to_quat, quat_mul
+        P = P @ M[:3, :3].T + M[:3, 3]
+        U, sv, Vt = np.linalg.svd(M[:3, :3]); Rm = U @ Vt
+        qM = matrix_to_quat(Rm[None])[0]
+        Q = quat_mul(np.broadcast_to(qM, Q.shape), Q)
+        S = S * float(np.cbrt(abs(np.linalg.det(M[:3, :3]))))
+        key = ("out", src.name, frame, round(float(P.sum()), 6), len(P))
+        _ef.INHERIT_DATA[key] = (P, Q, S)
+    elif src.type == "MESH":
+        dg = bpy.context.evaluated_depsgraph_get()
+        ev = src.evaluated_get(dg)
+        me = ev.data
+        co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+        M = to_out @ np.array(src.matrix_world)
+        P = co @ M[:3, :3].T + M[:3, 3]
+        key = ("mesh", src.name, round(float(P.sum()), 6), len(P))
+        _ef.INHERIT_DATA[key] = (P, None, None)
+    else:
+        P = (to_out @ np.r_[np.array(src.matrix_world.translation), 1.0])[:3][None]
+        key = ("obj", src.name, tuple(np.round(P[0], 6)))
+        _ef.INHERIT_DATA[key] = (P, None, None)
+    if len(_ef.INHERIT_DATA) > 64:
+        for k in list(_ef.INHERIT_DATA)[:-32]:
+            del _ef.INHERIT_DATA[k]
+    return key
+
+
+def geometry_field_key(ob, f):
+    """Peso por clone pela distância até o objeto do falloff (BVH da malha avaliada)."""
+    from .engine import falloff as _fo
+    from mathutils.bvhtree import BVHTree
+    from mathutils import Vector
+    g = f.empty
+    r = peek(ob)
+    if g is None or r is None or r.pipeline is None:
+        return None
+    P = r.pipeline.clones.rest_pos
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = g.evaluated_get(dg)
+    stamp = None
+    if ev.type == "MESH":
+        me = ev.data
+        co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co)
+        stamp = (len(me.vertices), len(me.polygons), round(float(co.sum()), 5))
+    M = np.array(g.matrix_world.inverted() @ ob.matrix_world)
+    key = ("geo", g.name, stamp, tuple(np.round(M.ravel(), 6)), hash(P.tobytes()), f.geo_mode,
+           round(float(f.distance), 6))
+    if key in _fo.FIELD_DATA:
+        return key
+    try:
+        bvh = BVHTree.FromObject(g, dg)
+    except Exception:
+        bvh = None
+    n = len(P)
+    w = np.zeros(n)
+    if bvh is not None:
+        Pl = P @ M[:3, :3].T + M[:3, 3]
+        Mb = np.array(ob.matrix_world.inverted() @ g.matrix_world)
+        d = np.full(n, np.inf); inside = np.zeros(n, bool)
+        for i in range(n):
+            loc, nrm, _idx, _dd = bvh.find_nearest(Vector(Pl[i]))
+            if loc is None:
+                continue
+            q = np.array(loc)
+            hw = Mb[:3, :3] @ q + Mb[:3, 3]                 # ponto mais perto, no espaço da saída
+            d[i] = float(np.linalg.norm(hw - P[i]))
+            inside[i] = float(np.dot(Pl[i] - q, np.array(nrm))) < 0.0
+        t = np.clip(d / max(float(f.distance), 1e-9), 0.0, 1.0)
+        w = 1.0 - t * t * (3.0 - 2.0 * t)
+        if f.geo_mode == "VOLUME":
+            w[inside] = 1.0
+    if len(_fo.FIELD_DATA) > 32:
+        for k in list(_fo.FIELD_DATA)[:-16]:
+            del _fo.FIELD_DATA[k]
+    _fo.FIELD_DATA[key] = w
+    return key
+
+
+def falloff_specs(ob, falloffs):
+    from .engine.falloff import NO_EMPTY
+    to_out = np.array(ob.matrix_world.inverted())
+    out = []
+    for f in falloffs:
+        if not f.enabled:
+            continue
+        Mi = np.eye(4)
+        if f.empty is not None and f.shape == "TEXTURE":
+            Mi = _plane_inv(ob, f.empty)
+        elif f.empty is not None and f.shape not in NO_EMPTY:
+            size = float(getattr(f.empty, "empty_display_size", 1.0)) if f.empty.type == "EMPTY" else 1.0
+            M = to_out @ np.array(f.empty.matrix_world)
+            M = M @ np.diag([size, size, size, 1.0])
+            try:
+                Mi = np.linalg.inv(M)
+            except np.linalg.LinAlgError:
+                Mi = np.eye(4)
+        elif f.shape not in NO_EMPTY:
+            continue                                   # forma sem Empty: ignora
+        t = _time() * float(f.noise_speed) * 0.05
+        out.append(FalloffSpec(shape=f.shape, matrix_inv=tuple(np.round(Mi.ravel(), 9)), softness=float(f.softness),
+                               invert=bool(f.invert), blend=f.blend, weight=float(f.weight),
+                               noise_scale=float(f.noise_scale), noise_seed=int(f.noise_seed),
+                               time=round(t, 6) if f.shape == "NOISE" else 0.0,
+                               contour=f.contour, steps=int(f.steps), out_min=float(f.out_min),
+                               out_max=float(f.out_max), formula=f.formula if f.shape == "FORMULA" else "",
+                               tex_key=texture_key(f.image) if f.shape == "TEXTURE" else
+                               (geometry_field_key(ob, f) if f.shape == "GEOMETRY" else None),
+                               rate=float(f.rate), attr=f.attr_name if f.shape == "ATTRIBUTE" else ""))
+    return tuple(out)
+
+
+def effector_specs(ob, with_map=False):
+    s = ob.nakan_mograph
+    to_out = ob.matrix_world.inverted()
+    out = []
+    smap = []
+    for ei, e in enumerate(s.effectors):
+        if not e.enabled:
+            continue
+        if e.kind == "PUSH_APART":
+            out.append(EffectorSpec(kind="PUSH_APART", strength=1.0, push=push_params_from_effector(e),
+                                    falloffs=falloff_specs(ob, e.falloffs)))
+            smap.append(ei)
+            continue
+        tgt = None
+        if e.kind == "TARGET":
+            if e.target is None:
+                continue
+            tgt = tuple(round(v, 7) for v in (to_out @ e.target.matrix_world.translation))
+        tex = None; pinv = tuple(np.eye(4).ravel())
+        if e.kind == "INHERIT":
+            if e.target is None:
+                continue
+            tex = inherit_key(ob, e.target)
+            if tex is None:
+                continue
+        if e.kind == "GN":
+            if e.node_group is None:
+                continue
+            tex = gn_key(ob, ei, e.node_group)
+        if e.kind == "SHADER":
+            tex = texture_key(e.image)
+            if e.target is not None:
+                pinv = tuple(np.round(_plane_inv(ob, e.target).ravel(), 9))
+            else:
+                # sem Empty: a imagem cobre a caixa dos clones (vista de cima)
+                r_ = peek(ob)
+                if r_ is not None and r_.pipeline is not None:
+                    c_ = r_.pipeline.clones
+                    lo, hi = c_.bbox_min, c_.bbox_max
+                    ctr = (lo + hi) * 0.5; half = np.maximum((hi - lo) * 0.5, 1e-6)
+                    hs = float(max(half[0], half[1]))
+                    M = np.eye(4); M[:3, :3] *= hs; M[:3, 3] = ctr
+                    pinv = tuple(np.round(np.linalg.inv(M).ravel(), 9))
+        out.append(EffectorSpec(
+            kind=e.kind, strength=float(e.strength), position=tuple(e.position), rotation=tuple(e.rotation),
+            scale=tuple(e.scale), uniform_scale=bool(e.uniform_scale), seed=int(e.seed),
+            noise_scale=float(e.noise_scale), time=round(_time() * float(e.noise_speed) * 0.05, 6) if e.kind == "NOISE" else 0.0,
+            target=tgt, target_axis=e.target_axis, attract=float(e.attract),
+            delay=float(e.delay), stiffness=float(e.stiffness), damping=float(e.damping),
+            affect_pos=bool(e.affect_pos), affect_rot=bool(e.affect_rot), affect_scale=bool(e.affect_scale),
+            affect_color=bool(e.affect_color), color=tuple(round(float(x), 6) for x in e.color),
+            formula=e.formula if e.kind == "FORMULA" else "", tex_key=tex, matrix_inv=pinv,
+            falloffs=falloff_specs(ob, e.falloffs)))
+        smap.append(ei)
+    return (tuple(out), smap) if with_map else tuple(out)
+
+
+def dyn_params(ob):
+    d = ob.nakan_mograph.dynamics
+    if not d.enabled:
+        return None
+    sc = bpy.context.scene
+    fps = sc.render.fps / max(sc.render.fps_base, 1e-6)
+    Mi = np.array(ob.matrix_world.inverted())
+    M = np.array(ob.matrix_world)
+    g = Mi[:3, :3] @ np.array([0.0, 0.0, -float(d.gravity)])
+    if d.floor_object is not None:
+        F = np.array(d.floor_object.matrix_world)
+        pw = F[:3, 3]; nw = F[:3, 2]
+    else:
+        pw = np.array([0.0, 0.0, float(d.floor_height)]); nw = np.array([0.0, 0.0, 1.0])
+    pl = Mi[:3, :3] @ pw + Mi[:3, 3]
+    nl = M[:3, :3].T @ nw
+    nl = nl / max(np.linalg.norm(nl), 1e-12)
+    return DynParams(gravity=tuple(np.round(g, 9)), dt=1.0 / fps, substeps=int(d.substeps), floor=bool(d.floor),
+                     floor_point=tuple(np.round(pl, 9)), floor_normal=tuple(np.round(nl, 9)),
+                     bounce=float(d.bounce), friction=float(d.friction), drag=float(d.drag),
+                     inherit=float(d.inherit), explode_speed=float(d.explode_speed),
+                     random_speed=float(d.random_speed), spin=float(d.spin), seed=int(d.seed),
+                     collide=bool(d.collide), collide_iterations=int(d.collide_iterations),
+                     sleep_speed=float(d.sleep_speed))
+
+
+def fracture_watched(ob):
+    """Objetos que guiam a fratura (sementes, centro de densidade)."""
+    s = ob.nakan_mograph
+    f = s.fracture
+    if s.source_type != "OBJECT" or f.engine != "NATIVE":
+        return set()
+    return {o.name for o in (f.seeds_object, getattr(f, "density_object", None)) if o is not None}
+
+
+def watched_names(ob):
+    """Objetos que, ao se mover, mudam o resultado (Empties de falloff, alvos)."""
+    s = ob.nakan_mograph
+    names = set()
+    for e in s.effectors:
+        if e.target is not None:
+            names.add(e.target.name)
+        if e.kind == "PUSH_APART" and e.constraint == "OBJECT" and e.constraint_object is not None:
+            names.add(e.constraint_object.name)
+        for f in e.falloffs:
+            if f.empty is not None:
+                names.add(f.empty.name)
+    for f in list(s.push_apart.falloffs) + list(s.dynamics.falloffs):
+        if f.empty is not None:
+            names.add(f.empty.name)
+    if s.dynamics.floor_object is not None:
+        names.add(s.dynamics.floor_object.name)
+    for ei, e in enumerate(s.effectors):
+        if e.kind == "GN" and e.node_group is not None:
+            names.add(f"NMG_GNFX_{ob.name}_{ei}")
+    if s.push_apart.constraint_object is not None:
+        names.add(s.push_apart.constraint_object.name)
+    return names
+
+
+def _curve_segments(ob, depsgraph, to_out):
+    ev = ob.evaluated_get(depsgraph)
+    me = ev.to_mesh()
+    try:
+        co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co)
+        ed = np.empty(len(me.edges) * 2, np.int32); me.edges.foreach_get("vertices", ed)
+    finally:
+        ev.to_mesh_clear()
+    co = co.reshape(-1, 3)
+    M = np.array(to_out @ ob.matrix_world)
+    co = co @ M[:3, :3].T + M[:3, 3]
+    ed = ed.reshape(-1, 2)
+    return co[ed[:, 0]], co[ed[:, 1]]
+
+
+def _projector(ob, r, depsgraph, p=None, slot=0):
+    """Função de restrição de um Push Apart (ou None). Cache por slot."""
+    if p is None:
+        p = ob.nakan_mograph.push_apart
+    if not isinstance(r.proj, dict):
+        r.proj, r.proj_key = {}, {}
+    clones = r.pipeline.clones
+    cache_p, cache_k = r.proj, r.proj_key
+    res = _projector_impl(ob, p, clones, depsgraph, cache_p.get(slot), cache_k.get(slot))
+    cache_p[slot], cache_k[slot] = res
+    return res
+
+
+def _projector_impl(ob, p, clones, depsgraph, old_proj, old_key):
+    class _R:
+        pass
+    r = _R(); r.proj = old_proj; r.proj_key = old_key
+    if p.constraint == "PATH":
+        key = ("PATH", clones.version)
+        if r.proj_key != key:
+            pts = clones.rest_pos
+            r.proj = segments_projector(pts[:-1], pts[1:], extend_ends=True) if len(pts) > 1 else None
+            r.proj_key = key
+        return r.proj, r.proj_key
+    if p.constraint == "OBJECT" and p.constraint_object is not None:
+        co = p.constraint_object
+        key = ("OBJ", co.name, tuple(round(v, 6) for row in co.matrix_world for v in row), clones.version)
+        if r.proj_key != key:
+            to_out = ob.matrix_world.inverted()
+            if co.type in {"CURVE", "CURVES"} or (co.type == "MESH" and not len(co.data.polygons)):
+                a, b = _curve_segments(co, depsgraph, to_out)
+                r.proj = segments_projector(a, b) if len(a) else None
+            elif co.type == "MESH":
+                from mathutils.bvhtree import BVHTree
+                from mathutils import Vector
+                bvh = BVHTree.FromObject(co, depsgraph)
+                M = to_out @ co.matrix_world
+                Mi = M.inverted()
+
+                def proj(x, bvh=bvh, M=M, Mi=Mi):
+                    outp = np.empty_like(x)
+                    for k in range(len(x)):
+                        hit = bvh.find_nearest(Mi @ Vector(x[k]))
+                        outp[k] = (M @ hit[0]) if hit[0] is not None else x[k]
+                    return outp
+                r.proj = proj
+            else:
+                r.proj = None
+            r.proj_key = key
+        return r.proj, r.proj_key
+    return None, None
+
+
+# ------------------------------------------------------------------ avaliação
+def ensure_pipeline(ob, depsgraph=None, force=False):
+    r = rt(ob)
+    if r.pipeline is None or r.source_dirty or force:
+        dg = depsgraph or bpy.context.evaluated_depsgraph_get()
+        clones, names = source.build_clones(ob, dg)
+        if r.pipeline is not None and len(r.pipeline.clones) == len(clones) and not force \
+                and np.array_equal(r.pipeline.clones.rest_pos, clones.rest_pos) \
+                and np.array_equal(r.pipeline.clones.rest_rot, clones.rest_rot) \
+                and np.array_equal(r.pipeline.clones.radius, clones.radius) \
+                and np.array_equal(r.pipeline.clones.piece_index, clones.piece_index):
+            pass  # nada mudou de fato: mantém o cache
+        else:
+            old = r.pipeline
+            r.pipeline = Pipeline(clones)
+            if old is not None and not force:
+                r.pipeline.adopt(old)          # quem continua existindo mantém a memória
+        r.names = names
+        r.source_dirty = False
+    return r
+
+
+def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
+    """Avalia a pilha com os valores atuais das propriedades (frame atual).
+
+    warm:   começa da solução anterior (rápido e contínuo)
+    smooth: amortece a mudança por frame (Estabilizar). Padrão = warm.
+    """
+    dg = depsgraph or bpy.context.evaluated_depsgraph_get()
+    r = ensure_pipeline(ob, dg)
+    s = ob.nakan_mograph
+    proj, pkey = _projector(ob, r, dg) if s.push_apart.enabled else (None, None)
+    pf = falloff_specs(ob, s.push_apart.falloffs) if s.push_apart.enabled else ()
+    effs, smap = effector_specs(ob, with_map=True)
+    projectors = {}
+    for si_, ei in enumerate(smap):
+        e = s.effectors[ei]
+        if e.kind == "PUSH_APART" and e.constraint != "NONE":
+            projectors[si_] = _projector(ob, r, dg, e, slot=ei + 1)
+    r.spec_map = smap
+    r.weight_names = [weight_attr_name(s.effectors[ei].name) for ei in smap]
+    frame = bpy.context.scene.frame_current
+    start = frame_start_for(ob)
+    if r.hist_invalid:
+        r.pipeline.reset_history()
+        r.hist_invalid = False
+    from .engine.effectors import has_state
+    dyn = dyn_params(ob)
+    pre = 0
+    need = (has_state(effs) and (frame - 1) not in r.pipeline.hist) or \
+        (dyn is not None and (frame - 1) not in r.pipeline.dyn_hist)
+    if need and frame > start and not _in_preroll:
+        if r.live and frame - start > PREROLL_DEFER_FRAMES and time.perf_counter() - r.edit_t < PREROLL_DEFER:
+            # arrastando um slider: mostra já (memória começa aqui) e refaz o histórico quando parar
+            r.preroll_pending = True
+            need = False
+    if need and frame > start and not _in_preroll:
+        r.preroll_pending = False
+        pre = preroll(ob, r, start, frame, full=dyn is not None)
+        effs, smap = effector_specs(ob, with_map=True)
+        pf = falloff_specs(ob, s.push_apart.falloffs) if s.push_apart.enabled else ()
+        dyn = dyn_params(ob)
+    df = falloff_specs(ob, s.dynamics.falloffs) if dyn is not None else ()
+    pos, rot, scl = r.pipeline.evaluate(push_params(s), time_budget, project=proj, project_key=pkey,
+                                        warm=warm, smooth=warm if smooth is None else smooth,
+                                        effectors=effs, push_falloffs=pf, frame=frame, start_frame=start,
+                                        dyn=dyn, dyn_falloffs=df, projectors=projectors, fps=_fps())
+    r.stats = dict(r.pipeline.last_stats)
+    if pre:
+        r.stats["preroll"] = pre
+    r.last_pos = pos
+    r.last_rot = rot
+    r.last_scl = scl
+    r.last_weights = list(getattr(r.pipeline, "last_weights", []))
+    return pos, rot, scl
+
+
+def frame_start_for(ob):
+    """Frame onde o Delay/Spring começa sem memória."""
+    s = ob.nakan_mograph
+    if baking:
+        return s.bake_start
+    return bpy.context.scene.frame_start
+
+
+_in_preroll = False
+
+
+def preroll(ob, r, start, frame, full=False):
+    """Simula de start até frame−1 para ter o histórico (Delay/Spring/Dinâmica).
+    full=True avalia tudo (a dinâmica precisa do Push Apart de cada frame)."""
+    global baking, _in_preroll
+    sc = bpy.context.scene
+    was = baking
+    baking = True
+    _in_preroll = True
+    n = 0
+    try:
+        for f in range(start, frame):
+            if f in r.pipeline.hist and (not full or f in r.pipeline.dyn_hist):
+                continue
+            sc.frame_set(f)
+            if full:
+                evaluate(ob, warm=True)
+            else:
+                r.pipeline.step_effectors(effector_specs(ob), f, start, _fps())
+            n += 1
+    finally:
+        _in_preroll = False
+        sc.frame_set(frame)
+        baking = was
+    return n
+
+
+def weight_attr_name(name):
+    import re as _re
+    return "w_" + (_re.sub(r"\W+", "_", name.strip().lower()).strip("_") or "effector")
+
+
+def passthrough(r):
+    """Atributos que seguem até as instâncias: os do GN (sem os internos do addon) e o
+    peso de cada effector (w_<nome>), para outro GN ou o material usarem."""
+    if r is None or r.pipeline is None:
+        return {}
+    out = {k: v for k, v in getattr(r.pipeline.clones, "attrs", {}).items()
+           if not k.startswith("nmg_") and k != "color"}
+    n = len(r.pipeline.clones)
+    for nm, w in zip(getattr(r, "weight_names", []) or [], r.last_weights or []):
+        w = np.asarray(w, dtype=np.float32)
+        if w.shape == (n,) and nm not in out:
+            out[nm] = w
+    return out
+
+
+def piece_index(ob):
+    return rt(ob).pipeline.clones.piece_index
+
+
+def apply_fracture(ob):
+    """Passa os parâmetros de fratura do painel para o modificador da fonte."""
+    from . import fracture
+    s = ob.nakan_mograph
+    src = s.source_object
+    if src is None:
+        return False
+    mod = src.modifiers.get(fracture.MOD_NAME)
+    if mod is None:
+        return False
+    fracture.apply_params(mod, s.fracture)
+    return True
+
+
+def _copy_falloffs(src, dst):
+    for f in src:
+        g = dst.add()
+        for k in ("enabled", "shape", "empty", "softness", "invert", "blend", "weight",
+                  "noise_scale", "noise_speed", "noise_seed"):
+            setattr(g, k, getattr(f, k))
+
+
+def add_push_effector(s, name="Push Apart"):
+    e = s.effectors.add()
+    e.kind = "PUSH_APART"
+    e.name = name
+    s.effector_index = len(s.effectors) - 1
+    return e
+
+
+def migrate_push_to_effector(s):
+    """< 0.10: o Push Apart era uma seção fixa. Vira um effector no fim da pilha."""
+    p = s.push_apart
+    if not p.enabled:
+        return
+    if p.random_rotation > 0:
+        e = s.effectors.add()
+        e.kind = "RANDOM"; e.name = "Random (rotação)"
+        e.position = (0, 0, 0); e.scale = (1, 1, 1)
+        e.rotation = (p.random_rotation,) * 3; e.seed = p.random_seed
+    e = add_push_effector(s)
+    for k in ("distance", "x_axis", "y_axis", "z_axis", "x_influence", "y_influence", "z_influence",
+              "iterations", "stabilize", "constraint", "constraint_object"):
+        setattr(e, k, getattr(p, k))
+    e.collision = p.mode
+    _copy_falloffs(p.falloffs, e.falloffs)
+    p.enabled = False
+
+
+def write_live(ob, time_budget=LIVE_TIME_BUDGET):
+    """Avalia e escreve na malha live. Retorna o tempo total em segundos."""
+    t0 = time.perf_counter()
+    s = ob.nakan_mograph
+    r = rt(ob)
+    output.ensure_tree(ob)
+    if s.get("nmg_v", 0) < 4:
+        # < 0.4: Iterations era um número fixo (padrão 20); agora é só um teto
+        if s.push_apart.iterations < 100:
+            s.push_apart.iterations = 300
+        s["nmg_v"] = 4
+    if s.get("nmg_v", 0) < 10:
+        migrate_push_to_effector(s)
+        s["nmg_v"] = 10
+    native_mode = s.source_type == "OBJECT" and s.fracture.engine == "NATIVE" \
+        and s.pieces_collection is not None and "nmg_native_key" in s.pieces_collection
+    text_mode = s.source_type == "TEXT"
+    if r.fracture_dirty or ((native_mode or text_mode) and r.source_dirty):
+        refracture = r.fracture_dirty
+        r.fracture_dirty = False
+        tf = time.perf_counter()
+        if text_mode:
+            from . import textgen
+            if textgen.regenerate(ob) is not None:
+                r.stats["fracture_seconds"] = time.perf_counter() - tf
+        elif native_mode:
+            from . import native
+            if native.regenerate(ob) is not None:
+                r.stats["fracture_seconds"] = time.perf_counter() - tf
+        elif refracture and apply_fracture(ob):
+            bpy.context.evaluated_depsgraph_get()    # avalia a fratura agora
+            r.stats["fracture_seconds"] = time.perf_counter() - tf
+        r.source_dirty = True
+    frame = bpy.context.scene.frame_current
+    playing = r.last_frame is not None and frame == r.last_frame + 1
+    fs = r.stats.get("fracture_seconds")
+    # editando: parte da solução anterior (rápido, sem atraso); tocando: também amortece
+    pos, rot, scl = evaluate(ob, time_budget, warm=True, smooth=playing)
+    if fs is not None:
+        r.stats["fracture_seconds"] = fs
+    r.last_frame = frame
+    me = s.live_mesh
+    if me is None:
+        me = s.live_mesh = output.new_data_mesh(f"NMG_{ob.name}_live")
+    n = len(pos)
+    col = r.pipeline.last_color if r.pipeline is not None else None
+    output.write_frames(me, pos[None], rot[None], scl[None], piece_index(ob), None if col is None else col[None],
+                        passthrough(r))
+    if ob.data != me:
+        ob.data = me
+    src = s.source_object if s.source_type in {"OBJECT", "POINTS", "TEXT"} else None
+    marked = bool(getattr(r.pipeline.clones, "marked", False)) if r.pipeline is not None else False
+    output.set_inputs(ob, count=n, frame_start=0, frame_count=1, source=src, keep_rest=marked)
+    r.dirty = False
+    r.stats["write_seconds"] = time.perf_counter() - t0
+    return r.stats["write_seconds"]
+
+
+def show_bake(ob):
+    s = ob.nakan_mograph
+    if s.is_baked and s.bake_mesh is not None:
+        if ob.data != s.bake_mesh:
+            ob.data = s.bake_mesh
+        n = len(s.bake_mesh.vertices) // max(s.baked_count, 1)
+        output.set_inputs(ob, count=n, frame_start=s.baked_start, frame_count=s.baked_count)
+
+
+# ------------------------------------------------------------------ handlers
+def _outputs():
+    # Blender 5.x: propriedades de add-on não aparecem em ob.get(); usar o RNA
+    for ob in bpy.data.objects:
+        s = getattr(ob, "nakan_mograph", None)
+        if s is not None and s.is_output:
+            yield ob
+
+
+@persistent
+def on_frame_change(scene, depsgraph=None):
+    if baking:
+        return
+    if not any_live():
+        return
+    for ob in bpy.data.objects:
+        if is_live(ob):
+            rt(ob).dirty = True  # parâmetros podem estar animados
+
+
+@persistent
+def on_depsgraph_update(scene, depsgraph):
+    """No Live Edit, mover/editar um objeto da collection fonte atualiza os clones."""
+    from . import gnfx
+    if baking or gnfx.running or not any_live():
+        return
+    for u in depsgraph.updates:
+        idd = u.id
+        if isinstance(idd, bpy.types.NodeTree):
+            gnfx.bump(idd.original.name if idd.original else idd.name)
+    changed = set()
+    for u in depsgraph.updates:
+        idd = u.id
+        if isinstance(idd, bpy.types.Object) and (u.is_updated_transform or u.is_updated_geometry):
+            changed.add(idd.original.name)
+    if not changed:
+        return
+    for ob in _outputs():
+        r = peek(ob)
+        if not (r and r.live) or ob.name in changed:
+            continue
+        s = ob.nakan_mograph
+        src = s.source_object.name if s.source_type in {"OBJECT", "POINTS", "TEXT"} and s.source_object else None
+        if (src and src in changed) or changed.intersection(r.names):
+            r.source_dirty = True
+            r.dirty = True
+        elif changed.intersection(fracture_watched(ob)):
+            r.fracture_dirty = True
+            r.dirty = True
+        elif changed.intersection(watched_names(ob)):
+            r.dirty = True
+            if r.last_frame == scene.frame_current:
+                r.hist_invalid = True          # edição do usuário (não é a animação tocando)
+
+
+@persistent
+def on_load(_):
+    clear_all()
+
+
+def register():
+    bpy.app.handlers.frame_change_post.append(on_frame_change)
+    bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
+    bpy.app.handlers.load_pre.append(on_load)
+
+
+def unregister():
+    clear_all()
+    for lst, fn in ((bpy.app.handlers.frame_change_post, on_frame_change),
+                    (bpy.app.handlers.depsgraph_update_post, on_depsgraph_update),
+                    (bpy.app.handlers.load_pre, on_load)):
+        while fn in lst:
+            lst.remove(fn)

@@ -1,0 +1,15 @@
+"""Nakan MoGraph Live: fratura, effectors e push apart em tempo real."""
+from . import props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx, ui, overlay
+
+_modules = (props, runtime, ops, fracture, effector_ops, text_ops, marker, gnfx, ui)
+
+
+def register():
+    for m in _modules:
+        m.register()
+
+
+def unregister():
+    overlay.disable()
+    for m in reversed(_modules):
+        m.unregister()

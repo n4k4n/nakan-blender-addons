@@ -1,0 +1,392 @@
+"""Objeto de saída: uma malha de pontos com os dados dos clones + um GN mínimo.
+
+A malha guarda F frames × N clones (F = 1 no Live Edit). Atributos por ponto:
+  position    posição do clone
+  nmg_rot     rotação (QUATERNION)
+  nmg_scale   escala
+  nmg_index   qual filho da collection de pedaços instanciar
+
+O node tree lê o frame atual com Scene Time, faz Sample Index no bloco do
+frame (e no seguinte, para interpolar subframes → motion blur) e instancia
+os pedaços com Instance on Points. Como tudo fica dentro do .blend, o bake
+renderiza no farm sem precisar do addon instalado nos workers.
+"""
+import bpy
+import numpy as np
+
+TREE_NAME = "NMG Clones Output v7"
+
+ATTR_ROT = "nmg_rot"
+ATTR_SCALE = "nmg_scale"
+ATTR_INDEX = "nmg_index"
+ATTR_COLOR = "nmg_color"
+ATTR_DEAD = "nmg_dead"        # bake com quantidade variável: slot sem clone neste frame (ausente = vivo)
+
+
+# ------------------------------------------------------------------ node tree
+def _build_tree():
+    t = bpy.data.node_groups.new(TREE_NAME, "GeometryNodeTree")
+    t.is_modifier = True
+    iface = t.interface
+    iface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    iface.new_socket("Pieces", in_out="INPUT", socket_type="NodeSocketCollection")
+    s = iface.new_socket("Count", in_out="INPUT", socket_type="NodeSocketInt"); s.min_value = 0
+    iface.new_socket("Frame Start", in_out="INPUT", socket_type="NodeSocketInt")
+    s = iface.new_socket("Frame Count", in_out="INPUT", socket_type="NodeSocketInt")
+    s.default_value = 1; s.min_value = 1
+    iface.new_socket("Source", in_out="INPUT", socket_type="NodeSocketObject")
+    iface.new_socket("Output Points", in_out="INPUT", socket_type="NodeSocketBool")
+    iface.new_socket("Keep Rest", in_out="INPUT", socket_type="NodeSocketBool")
+    iface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+
+    N, L = t.nodes, t.links
+    gi = N.new("NodeGroupInput"); gi.location = (-1400, 0)
+    go = N.new("NodeGroupOutput"); go.location = (900, 0)
+
+    def math(op, a=None, b=None, loc=(0, 0)):
+        n = N.new("ShaderNodeMath"); n.operation = op; n.location = loc
+        for k, v in enumerate((a, b)):
+            if v is None:
+                continue
+            if isinstance(v, (int, float)):
+                n.inputs[k].default_value = v
+            else:
+                L.new(v, n.inputs[k])
+        return n.outputs[0]
+
+    time = N.new("GeometryNodeInputSceneTime"); time.location = (-1400, -300)
+    idx = N.new("GeometryNodeInputIndex"); idx.location = (-1400, -500)
+    count = gi.outputs["Count"]
+
+    # f = clamp(frame − start, 0, count − 1); f0 = floor(f); f1 = min(f0+1, count−1)
+    rel = math("SUBTRACT", time.outputs["Frame"], gi.outputs["Frame Start"], (-1200, -300))
+    last = math("SUBTRACT", gi.outputs["Frame Count"], 1.0, (-1200, -150))
+    relc = math("MINIMUM", math("MAXIMUM", rel, 0.0, (-1050, -300)), last, (-900, -300))
+    f0 = math("FLOOR", relc, None, (-750, -300))
+    frac = math("SUBTRACT", relc, f0, (-600, -250))
+    f1 = math("MINIMUM", math("ADD", f0, 1.0, (-600, -400)), last, (-450, -400))
+    base0 = math("ADD", math("MULTIPLY", f0, count, (-450, -550)), idx.outputs[0], (-300, -550))
+    base1 = math("ADD", math("MULTIPLY", f1, count, (-300, -700)), idx.outputs[0], (-150, -700))
+
+    def sample(dtype, value_socket, index, loc):
+        n = N.new("GeometryNodeSampleIndex"); n.data_type = dtype; n.domain = "POINT"
+        n.location = loc
+        L.new(gi.outputs["Geometry"], n.inputs["Geometry"])
+        L.new(value_socket, n.inputs["Value"])
+        L.new(index, n.inputs["Index"])
+        return n.outputs[0]
+
+    def named(dtype, name, loc):
+        n = N.new("GeometryNodeInputNamedAttribute"); n.data_type = dtype; n.location = loc
+        n.inputs["Name"].default_value = name
+        return n.outputs["Attribute"]
+
+    pos_attr = N.new("GeometryNodeInputPosition"); pos_attr.location = (-300, 300)
+    rot_attr = named("QUATERNION", ATTR_ROT, (-300, 150))
+    scl_attr = named("FLOAT_VECTOR", ATTR_SCALE, (-300, 0))
+    ind_attr = named("INT", ATTR_INDEX, (-300, -150))
+
+    def mixed(dtype, mix_type, value, loc):
+        a = sample(dtype, value, base0, (loc[0], loc[1]))
+        b = sample(dtype, value, base1, (loc[0], loc[1] - 180))
+        m = N.new("ShaderNodeMix"); m.data_type = mix_type; m.location = (loc[0] + 200, loc[1])
+        if mix_type == "VECTOR":
+            m.factor_mode = "UNIFORM"
+        L.new(frac, m.inputs["Factor"])
+        ins = [s for s in m.inputs if s.enabled]
+        L.new(a, ins[1]); L.new(b, ins[2])
+        return [o for o in m.outputs if o.enabled][0]
+
+    pos = mixed("FLOAT_VECTOR", "VECTOR", pos_attr.outputs["Position"], (0, 500))
+    rot = mixed("QUATERNION", "ROTATION", rot_attr, (0, 150))
+    scl = mixed("FLOAT_VECTOR", "VECTOR", scl_attr, (0, -200))
+    ind = sample("INT", ind_attr, base0, (0, -550))
+    col_attr = named("FLOAT_COLOR", ATTR_COLOR, (-300, -300))
+    col = sample("FLOAT_COLOR", col_attr, base0, (0, -750))
+
+    # os pontos do frame atual (bloco f0 da malha de dados), com TODOS os atributos:
+    # o que veio do GN (cor, floats, IDs…) chega nas instâncias pelo Instance on Points
+    gidx = N.new("GeometryNodeInputIndex"); gidx.location = (-150, 750)
+    lo_ = math("MULTIPLY", f0, count, (0, 900))
+    hi_ = math("ADD", lo_, count, (150, 900))
+    ge = math("GREATER_THAN", gidx.outputs[0], math("SUBTRACT", lo_, 0.5, (150, 1050)), (300, 800))
+    lt = math("LESS_THAN", gidx.outputs[0], math("SUBTRACT", hi_, 0.5, (300, 1050)), (300, 950))
+    keep = math("MULTIPLY", ge, lt, (450, 850))
+    notk = math("SUBTRACT", 1.0, keep, (600, 850))
+    dg = N.new("GeometryNodeDeleteGeometry"); dg.domain = "POINT"; dg.location = (300, 600)
+    L.new(gi.outputs["Geometry"], dg.inputs["Geometry"])
+    dead = named("BOOLEAN", ATTR_DEAD, (450, 1050))
+    dele = math("ADD", notk, dead, (700, 950))
+    cmpn = N.new("FunctionNodeCompare"); cmpn.data_type = "FLOAT"; cmpn.operation = "GREATER_THAN"; cmpn.location = (750, 850)
+    L.new(dele, cmpn.inputs[0]); cmpn.inputs[1].default_value = 0.5
+    L.new(cmpn.outputs[0], dg.inputs["Selection"])
+    m2p = N.new("GeometryNodeMeshToPoints"); m2p.location = (450, 600)
+    L.new(dg.outputs[0], m2p.inputs[0])
+    sp = N.new("GeometryNodeSetPosition"); sp.location = (450, 400)
+    L.new(m2p.outputs[0], sp.inputs["Geometry"])
+    L.new(pos, sp.inputs["Position"])
+
+    class _P:   # mantém o resto do código igual (pts.outputs[0])
+        outputs = [sp.outputs[0]]
+    pts = _P
+
+    ci = N.new("GeometryNodeCollectionInfo"); ci.location = (450, 150)
+    ci.transform_space = "ORIGINAL"
+    L.new(gi.outputs["Pieces"], ci.inputs["Collection"])
+    ci.inputs["Separate Children"].default_value = True
+    ci.inputs["Reset Children"].default_value = True
+
+    iop = N.new("GeometryNodeInstanceOnPoints"); iop.location = (700, 0)
+    L.new(pts.outputs[0], iop.inputs["Points"])
+    L.new(ci.outputs[0], iop.inputs["Instance"])
+    iop.inputs["Pick Instance"].default_value = True
+    L.new(ind, iop.inputs["Instance Index"])
+    L.new(rot, iop.inputs["Rotation"])
+    L.new(scl, iop.inputs["Scale"])
+
+    def store(geo, dtype, domain, name, value, loc):
+        n = N.new("GeometryNodeStoreNamedAttribute"); n.data_type = dtype; n.domain = domain
+        n.location = loc
+        n.inputs["Name"].default_value = name
+        L.new(geo, n.inputs["Geometry"])
+        L.new(value, n.inputs["Value"])
+        return n.outputs[0]
+
+    # atributos para outro GN ler (Object Info → este objeto)
+    g = store(iop.outputs[0], "INT", "INSTANCE", "clone_index", idx.outputs[0], (900, 100))
+    g = store(g, "INT", "INSTANCE", "piece_index", ind, (1100, 100))
+    # cor por clone: no material use Attribute (Instancer) com o nome "color"
+    g = store(g, "FLOAT_COLOR", "INSTANCE", "color", col, (1300, 100))
+    # atributos internos do addon (nmg_*) não precisam aparecer para o usuário
+    def clean(geo, loc):
+        rm = N.new("GeometryNodeRemoveAttribute"); rm.location = loc
+        try:
+            rm.inputs["Pattern Mode"].default_value = "Wildcard"
+        except Exception:
+            pass
+        rm.inputs["Name"].default_value = "nmg_*"
+        L.new(geo, rm.inputs["Geometry"])
+        return rm.outputs[0]
+    # (nas instâncias não: o node trocaria a referência ao objeto por geometria copiada)
+    # saída só pontos: posição + rotation/scale/piece_index/clone_index
+    p_ = store(pts.outputs[0], "QUATERNION", "POINT", "rotation", rot, (900, -250))
+    p_ = store(p_, "FLOAT_VECTOR", "POINT", "scale", scl, (1100, -250))
+    p_ = store(p_, "INT", "POINT", "piece_index", ind, (1300, -250))
+    p_ = store(p_, "INT", "POINT", "clone_index", idx.outputs[0], (1500, -250))
+    p_ = store(p_, "FLOAT_COLOR", "POINT", "color", col, (1700, -250))
+    p_ = clean(p_, (1850, -250))
+    sw = N.new("GeometryNodeSwitch"); sw.input_type = "GEOMETRY"; sw.location = (1900, 0)
+    L.new(gi.outputs["Output Points"], sw.inputs["Switch"])
+    L.new(g, sw.inputs["False"]); L.new(p_, sw.inputs["True"])
+    go.location = (1900, 0)
+    L.new(sw.outputs[0], go.inputs[0])
+
+    # Dependência: o objeto fonte (ex.: com o Fracture/GN) continua sendo
+    # avaliado mesmo oculto, para o addon ler as instâncias dele.
+    # Com Keep Rest (node "NMG Marcar MoGraph" na fonte), o resto da fonte
+    # (instâncias não marcadas e geometria normal) aparece junto dos clones.
+    dep = N.new("GeometryNodeObjectInfo"); dep.location = (-1400, 400)
+    dep.transform_space = "RELATIVE"
+    dep.label = "Fonte (resto, sem as marcadas)"
+    L.new(gi.outputs["Source"], dep.inputs["Object"])
+    mk = named("BOOLEAN", "nmg_mark", (1500, 500))
+    dl = N.new("GeometryNodeDeleteGeometry"); dl.domain = "INSTANCE"; dl.location = (1700, 450)
+    L.new(dep.outputs["Geometry"], dl.inputs["Geometry"])
+    L.new(mk, dl.inputs["Selection"])
+    sw2 = N.new("GeometryNodeSwitch"); sw2.input_type = "GEOMETRY"; sw2.location = (1900, 350)
+    L.new(gi.outputs["Keep Rest"], sw2.inputs["Switch"])
+    L.new(dl.outputs[0], sw2.inputs["True"])
+    jn = N.new("GeometryNodeJoinGeometry"); jn.location = (2100, 0)
+    L.new(sw2.outputs[0], jn.inputs[0])
+    L.new(sw.outputs[0], jn.inputs[0])
+    for lk in list(go.inputs[0].links):
+        L.remove(lk)
+    go.location = (2300, 0)
+    L.new(jn.outputs[0], go.inputs[0])
+    return t
+
+
+def get_tree():
+    t = bpy.data.node_groups.get(TREE_NAME)
+    if t is None or t.bl_idname != "GeometryNodeTree":
+        t = _build_tree()
+    return t
+
+
+def _socket_id(tree, name):
+    for it in tree.interface.items_tree:
+        if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" and it.name == name:
+            return it.identifier
+    raise KeyError(name)
+
+
+def get_modifier(ob):
+    for m in ob.modifiers:
+        if m.type == "NODES" and m.node_group and m.node_group.name.startswith("NMG Clones Output"):
+            return m
+    return None
+
+
+def ensure_tree(ob):
+    """Migra objetos criados com uma versão anterior do node tree."""
+    mod = get_modifier(ob)
+    if mod is not None and mod.node_group.name != TREE_NAME:
+        s = ob.nakan_mograph
+        pieces = s.pieces_collection
+        old_src = None
+        try:
+            old_src = getattr(mod.properties.inputs, _socket_id(mod.node_group, "Source")).value
+        except Exception:
+            pass
+        mod.node_group = get_tree()
+        set_inputs(ob, pieces=pieces, output_points=bool(s.output_points))
+        if old_src is not None:
+            set_inputs(ob, source=old_src)
+        # versões < 0.2: parâmetros de fratura só existiam no modificador
+        if s.source_object is not None:
+            from . import fracture
+            fmod = s.source_object.modifiers.get(fracture.MOD_NAME)
+            if fmod is not None:
+                fracture.read_params(fmod, s.fracture)
+                from . import runtime
+                runtime.rt(ob).fracture_dirty = False
+    return mod
+
+
+def set_inputs(ob, **values):
+    mod = get_modifier(ob)
+    if mod is None:
+        return
+    tree = mod.node_group
+    inputs = mod.properties.inputs  # API do Blender 5.x (não é mais IDProperty)
+    for key, v in values.items():
+        sid = _socket_id(tree, key.replace("_", " ").title())
+        item = getattr(inputs, sid)
+        if item.value != v:
+            item.value = v
+    ob.update_tag()
+
+
+# ------------------------------------------------------------------ dados
+def _ensure_attrs(me):
+    a = me.attributes
+    if ATTR_ROT not in a:
+        a.new(ATTR_ROT, "QUATERNION", "POINT")
+    if ATTR_SCALE not in a:
+        a.new(ATTR_SCALE, "FLOAT_VECTOR", "POINT")
+    if ATTR_INDEX not in a:
+        a.new(ATTR_INDEX, "INT", "POINT")
+    if ATTR_COLOR not in a:
+        a.new(ATTR_COLOR, "FLOAT_COLOR", "POINT")
+    if ATTR_DEAD not in a:
+        a.new(ATTR_DEAD, "BOOLEAN", "POINT")
+
+
+def _write_extra(me, extra):
+    """Atributos do GN que passam para os clones. Cada array tem N linhas (repete em
+    todos os frames) ou F×N linhas (já por frame, achatado)."""
+    a = me.attributes
+    old = set(me.get("nmg_pass", []))
+    keep = set()
+    total = len(me.vertices)
+    for nm, arr in (extra or {}).items():
+        arr = np.asarray(arr)
+        if arr.ndim == 2 and arr.shape[1] == 4:
+            dtype, key = "FLOAT_COLOR", "color"; arr = arr.astype(np.float32)
+        elif arr.ndim == 2 and arr.shape[1] == 3:
+            dtype, key = "FLOAT_VECTOR", "vector"; arr = arr.astype(np.float32)
+        elif arr.dtype == bool:
+            dtype, key = "BOOLEAN", "value"
+        elif np.issubdtype(arr.dtype, np.integer):
+            dtype, key = "INT", "value"; arr = arr.astype(np.int32)
+        else:
+            dtype, key = "FLOAT", "value"; arr = arr.astype(np.float32)
+        if not arr.shape[0] or total % arr.shape[0]:
+            continue
+        frames = total // arr.shape[0]
+        if nm in a and (a[nm].data_type != dtype or a[nm].domain != "POINT"):
+            a.remove(a[nm])
+        if nm not in a:
+            a.new(nm, dtype, "POINT")
+        full = np.concatenate([arr] * frames) if frames > 1 else arr
+        a[nm].data.foreach_set(key, full.ravel())
+        keep.add(nm)
+    for nm in old - keep:
+        if nm in a:
+            a.remove(a[nm])
+    me["nmg_pass"] = sorted(keep)
+
+
+def write_frames(me, pos, rot, scale, index, color=None, extra=None, alive=None):
+    """pos (F,N,3), rot (F,N,4), scale (F,N,3), index (N,) ou (F,N), color (F,N,3) ou None → malha de pontos.
+    extra: {nome: (N,…)} atributos do GN que passam para as instâncias."""
+    pos = np.asarray(pos, dtype=np.float32).reshape(-1, 3)
+    total = len(pos)
+    if len(me.vertices) != total or len(me.polygons) or len(me.edges):
+        me.clear_geometry()
+        me.vertices.add(total)
+    _ensure_attrs(me)
+    a = me.attributes
+    a["position"].data.foreach_set("vector", pos.ravel())
+    a[ATTR_ROT].data.foreach_set("value", np.asarray(rot, dtype=np.float32).ravel())
+    a[ATTR_SCALE].data.foreach_set("vector", np.asarray(scale, dtype=np.float32).ravel())
+    index = np.asarray(index, dtype=np.int32)
+    if index.size != total:              # (N,) → repete em todos os frames
+        n = index.size
+        index = np.tile(index, total // n if n else 0)
+    a[ATTR_INDEX].data.foreach_set("value", index.ravel())
+    if color is None:
+        rgba = np.ones((total, 4), np.float32)
+    else:
+        c3 = np.asarray(color, dtype=np.float32).reshape(-1, 3)
+        rgba = np.concatenate([c3, np.ones((len(c3), 1), np.float32)], 1)
+    a[ATTR_COLOR].data.foreach_set("color", rgba.ravel())
+    dead = np.zeros(total, bool) if alive is None else ~np.asarray(alive, bool).reshape(-1)
+    a[ATTR_DEAD].data.foreach_set("value", dead)
+    _write_extra(me, extra)
+    me.update()
+
+
+def read_frame(me, n, frame_idx):
+    """Lê (pos, rot, scale, index) de um frame da malha de dados."""
+    total = len(me.vertices)
+    if n == 0 or total < n:
+        return None
+    a = me.attributes
+    pos = np.empty(total * 3, np.float32); a["position"].data.foreach_get("vector", pos)
+    rot = np.empty(total * 4, np.float32); a[ATTR_ROT].data.foreach_get("value", rot)
+    scl = np.empty(total * 3, np.float32); a[ATTR_SCALE].data.foreach_get("vector", scl)
+    ind = np.empty(total, np.int32); a[ATTR_INDEX].data.foreach_get("value", ind)
+    f = int(np.clip(frame_idx, 0, total // n - 1))
+    s = slice(f * n, (f + 1) * n)
+    dd = np.zeros(total, bool)
+    if ATTR_DEAD in a:
+        a[ATTR_DEAD].data.foreach_get("value", dd)
+    m = ~dd[s]
+    return (pos.reshape(-1, 3)[s][m].astype(np.float64), rot.reshape(-1, 4)[s][m].astype(np.float64),
+            scl.reshape(-1, 3)[s][m].astype(np.float64), ind[s][m])
+
+
+def new_data_mesh(name):
+    me = bpy.data.meshes.new(name)
+    me.use_fake_user = True
+    _ensure_attrs(me)
+    return me
+
+
+def create_output_object(name, pieces_coll, collection, matrix):
+    me = new_data_mesh(f"NMG_{name}_live")
+    ob = bpy.data.objects.new(name, me)
+    collection.objects.link(ob)
+    ob.matrix_world = matrix
+    mod = ob.modifiers.new("NMG Output", "NODES")
+    mod.node_group = get_tree()
+    mod.show_in_editmode = False
+    set_inputs(ob, pieces=pieces_coll, count=0, frame_start=1, frame_count=1)
+    s = ob.nakan_mograph
+    s.is_output = True
+    s.live_mesh = me
+    s.pieces_collection = pieces_coll
+    s.push_apart.enabled = False      # o Push Apart agora é um effector da pilha
+    s["nmg_v"] = 10
+    return ob

@@ -1,0 +1,610 @@
+"""Fontes de clones.
+
+* Objeto com instâncias (Geometry Nodes, incluindo o Nakan Voronoi Fracture):
+  lidas da geometria avaliada com a API GeometrySet, a cada atualização.
+  - Instância de um objeto real (Object Info / Collection Info): o clone
+    APONTA para o objeto original (materiais, modificadores, edições valem).
+  - Instância de geometria pura (pedaços da fratura, primitivas do GN): vira
+    um pedaço próprio (malha copiada com pivot no centro do bbox), refeito só
+    quando essa geometria muda.
+  Mudou o GN ou os parâmetros da fratura? O Live Edit relê na hora.
+* Objeto sem instâncias: malha separada por `piece_id` ou ilhas soltas
+  (cópia feita uma vez, no Gerar).
+* Collection: os objetos originais são LIGADOS (não copiados).
+
+Ordem dos filhos no Collection Info: natural, sem diferenciar maiúsculas
+(verificado no Blender 5.2: "_x" < "a1" < "a2" < "a10" < "b0" < "B1").
+"""
+import hashlib
+import re
+import bpy
+import numpy as np
+from mathutils import Matrix
+
+from .engine import Clones, decompose, Hulls
+from . import hulls as _hulls
+
+OWNED = "nmg_owned"        # marca dos objetos-pedaço criados pelo addon
+OWNED_KEY = "nmg_key"
+
+
+def natural_key(name):
+    parts = re.split(r"(\d+)", name.lower())
+    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in parts]
+
+
+def ordered_objects(coll):
+    return sorted(coll.objects, key=lambda o: natural_key(o.name))
+
+
+_GEOM_TYPES = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME", "GREASEPENCIL"}
+
+
+def is_clonable(ob):
+    if ob.type in _GEOM_TYPES:
+        return True
+    return ob.type == "EMPTY" and ob.instance_type == "COLLECTION" and ob.instance_collection is not None
+
+
+def _co(me):
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3)
+
+
+# ------------------------------------------------------------------ instâncias
+_PASS_TYPES = {"FLOAT": ("value", 1, np.float32), "INT": ("value", 1, np.int32),
+               "BOOLEAN": ("value", 1, bool), "FLOAT_VECTOR": ("vector", 3, np.float32),
+               "FLOAT_COLOR": ("color", 4, np.float32), "BYTE_COLOR": ("color", 4, np.float32)}
+_RESERVED = {"position", "instance_transform", "rotation", "scale", "nmg_rot", "nmg_scale", "nmg_index",
+             "nmg_color", "nmg_mark", "piece_index", "instance_index", "clone_index", "radius",
+             "sharp_face", "sharp_edge", "material_index"}
+
+
+def read_attrs(attributes, n, domain=None):
+    """Atributos genéricos (passam para os clones). {nome: array (n,) ou (n,k)}."""
+    out = {}
+    for a in attributes:
+        nm = a.name
+        if nm.startswith(".") or nm in _RESERVED or a.data_type not in _PASS_TYPES:
+            continue
+        if domain is not None and a.domain != domain:
+            continue
+        if len(a.data) != n:
+            continue
+        key, k, dt = _PASS_TYPES[a.data_type]
+        v = np.empty(n * k, dt)
+        try:
+            a.data.foreach_get(key, v)
+        except Exception:
+            continue
+        out[nm] = v.reshape(n, k) if k > 1 else v
+    return out
+
+
+MARK = "nmg_mark"          # gravados pelo node group "NMG Marcar MoGraph"
+MARK_ID = "nmg_id"
+MARK_W = "nmg_weight"
+
+
+def _inst_attr(ip, name, n, dtype):
+    a = ip.attributes.get(name)
+    if a is None:
+        return None
+    v = np.empty(n, dtype)
+    try:
+        a.data.foreach_get("value", v)
+    except Exception:
+        return None
+    return v
+
+
+def _flatten(gs, M, path, out, src, depth=0, keep=None, info=None, inh=None):
+    """Achata instâncias. Cada item: (kind, key, ref, Ms, pts, ids, pesos).
+
+    No nível de cima, se houver o atributo nmg_mark, só as marcadas entram (info['marked'])."""
+    ip = gs.instances_pointcloud()
+    if ip is None or len(ip.points) == 0:
+        return
+    n = len(ip.points)
+    refs = gs.instance_references()
+    if keep is not None:
+        keep.append(refs)   # as malhas dentro de cada referência são temporárias
+    ri = np.empty(n, np.int32)
+    ip.attributes[".reference_index"].data.foreach_get("value", ri)
+    tr = np.empty(n * 16, np.float32)
+    ip.attributes["instance_transform"].data.foreach_get("value", tr)
+    Ms = M @ tr.reshape(n, 4, 4).astype(np.float64).transpose(0, 2, 1)  # vem column-major
+    if depth == 0:
+        mark = _inst_attr(ip, MARK, n, bool)
+        ids = _inst_attr(ip, MARK_ID, n, np.int64)
+        if ids is None:
+            ids = _inst_attr(ip, "id", n, np.int64)       # ID do GN (Distribute, Simulation…)
+        wts = _inst_attr(ip, MARK_W, n, np.float32)
+        if info is not None:
+            info["marked"] = mark is not None
+        allowed = mark if mark is not None else np.ones(n, bool)
+        ids = ids if ids is not None else np.arange(n)
+        wts = wts.astype(np.float64) if wts is not None else np.ones(n)
+        extra = read_attrs(ip.attributes, n)
+        extra.pop(MARK_ID, None)
+        if info is not None:
+            info["attrs"] = extra
+        rows = np.arange(n)
+    else:
+        allowed = np.ones(n, bool)
+        ids = np.full(n, inh[0]); wts = np.full(n, inh[1])
+        rows = np.full(n, inh[2] if len(inh) > 2 else 0)
+    for k, ref in enumerate(refs):
+        sel = np.nonzero((ri == k) & allowed)[0]
+        if not len(sel):
+            continue
+        key = path + (k,)
+        if isinstance(ref, bpy.types.Object):
+            ob = bpy.data.objects.get(ref.name)
+            if ob is not None and ob is not src:
+                out.append(("object", key, ob, Ms[sel], None, ids[sel], wts[sel], rows[sel]))
+            continue
+        if isinstance(ref, bpy.types.Collection):
+            col = bpy.data.collections.get(ref.name)
+            if col is not None:
+                out.append(("collection", key, col, Ms[sel], None, ids[sel], wts[sel], rows[sel]))
+            continue
+        # GeometrySet: com nome de objeto real → aponta para o original
+        ob = bpy.data.objects.get(ref.name) if ref.name else None
+        if ob is not None and ob is not src and is_clonable(ob):
+            pts = _co(ref.mesh) if ref.mesh is not None and len(ref.mesh.vertices) else None
+            out.append(("object", key, ob, Ms[sel], pts, ids[sel], wts[sel], rows[sel]))
+            continue
+        if ref.mesh is not None and len(ref.mesh.vertices):
+            out.append(("mesh", key, ref.mesh, Ms[sel], _co(ref.mesh), ids[sel], wts[sel], rows[sel]))
+        if depth < 4 and ref.instances_pointcloud() is not None:
+            for s in sel:
+                _flatten(ref, Ms[s], key, out, src, depth + 1, keep, None, (ids[s], wts[s], rows[s]))
+
+
+class InstanceRead(list):
+    """Lista de instâncias que mantém o GeometrySet vivo (as malhas dentro dele
+    são temporárias e somem quando ele é coletado)."""
+    gs = None
+    marked = False
+    attrs = {}
+
+
+def read_instances(src, depsgraph):
+    """Instâncias produzidas pelo objeto `src` (espaço local dele)."""
+    if src is None:
+        return InstanceRead()
+    ev = src.evaluated_get(depsgraph)
+    try:
+        gs = bpy.types.GeometrySet.from_evaluated_object(ev)
+    except Exception:
+        return InstanceRead()
+    out = []
+    keep = [gs]
+    info = {}
+    _flatten(gs, np.eye(4), (), out, src, keep=keep, info=info)
+    # agrupar entradas com a mesma chave (instâncias aninhadas)
+    merged = {}
+    order = []
+    for kind, key, ref, Ms, pts, ids, wts, rows in out:
+        if key in merged:
+            merged[key][3].append(Ms); merged[key][5].append(ids); merged[key][6].append(wts)
+            merged[key][7].append(rows)
+        else:
+            merged[key] = [kind, key, ref, [Ms], pts, [ids], [wts], [rows]]
+            order.append(key)
+    res = InstanceRead((merged[k][0], k, merged[k][2], np.concatenate(merged[k][3]), merged[k][4],
+                        np.concatenate(merged[k][5]), np.concatenate(merged[k][6]), np.concatenate(merged[k][7]))
+                       for k in order)
+    res.gs = keep
+    res.marked = bool(info.get("marked"))
+    res.attrs = info.get("attrs", {})
+    return res
+
+
+def has_instances(src, depsgraph):
+    return bool(read_instances(src, depsgraph))
+
+
+def _signature(items):
+    h = hashlib.md5()
+    for kind, key, ref, Ms, pts, *_ in items:
+        h.update(repr((kind, key)).encode())
+        if kind == "mesh":
+            h.update(repr((len(pts), len(ref.polygons), round(float(pts.sum()), 6),
+                           round(float(np.abs(pts).sum()), 6))).encode())
+        elif kind == "collection":
+            h.update(ref.name.encode())
+    return h.hexdigest()
+
+
+def _sync_pieces(coll, items, src):
+    """Garante na collection de pedaços um objeto por chave. Retorna {chave: objeto}."""
+    sig = _signature(items)
+    owned = {o.get(OWNED_KEY): o for o in coll.objects if o.get(OWNED)}
+    by_key = {}
+    if coll.get("nmg_sig") != sig:
+        # geometria mudou (ex.: fratura refeita): refazer os pedaços próprios
+        from .native import _discard
+        _discard(list(owned.values()))
+        owned = {}
+        mats = [sl.material for sl in src.material_slots] if src is not None else []
+        tag = coll.name[:-7] if coll.name.endswith("_pieces") else coll.name
+        width = max(4, len(str(len(items))))
+        for idx, (kind, key, ref, Ms, pts, *_r) in enumerate(items):
+            skey = repr(key)
+            if kind == "mesh":
+                me = ref.copy()
+                c = (pts.min(0) + pts.max(0)) * 0.5
+                me.transform(Matrix.Translation((-c[0], -c[1], -c[2])))
+                for mat in mats[len(me.materials):]:
+                    me.materials.append(mat)
+                me.name = f"{tag}_{idx:0{width}d}"
+                ob = bpy.data.objects.new(me.name, me)
+            elif kind == "collection":
+                ob = bpy.data.objects.new(f"{tag}_{idx:0{width}d}", None)
+                ob.instance_type = "COLLECTION"
+                ob.instance_collection = ref
+            else:
+                continue
+            ob[OWNED] = True
+            ob[OWNED_KEY] = skey
+            coll.objects.link(ob)
+            owned[skey] = ob
+        coll["nmg_sig"] = sig
+    # objetos originais referenciados: ligar os que faltam, soltar os que saíram
+    wanted = set()
+    for kind, key, ref, Ms, pts, *_r in items:
+        if kind == "object":
+            wanted.add(ref.name)
+            if ref.name not in coll.objects:
+                coll.objects.link(ref)
+            by_key[key] = ref
+        else:
+            ob = owned.get(repr(key))
+            if ob is not None:
+                by_key[key] = ob
+    for o in list(coll.objects):
+        if not o.get(OWNED) and o.name not in wanted:
+            coll.objects.unlink(o)
+    return by_key
+
+
+def _clones_from_instances(out_ob, items, depsgraph):
+    s = out_ob.nakan_mograph
+    src = s.source_object
+    coll = s.pieces_collection
+    by_key = _sync_pieces(coll, items, src)
+    rank = {o.name: i for i, o in enumerate(ordered_objects(coll))}
+    F = np.array(out_ob.matrix_world.inverted() @ src.matrix_world)
+
+    mats, pidx, rloc, corners, idl, wl, rl_ = [], [], [], [], [], [], []
+    hull_by_rank = {}
+    for kind, key, ref, Ms, pts, ids, wts, rows in items:
+        ob = by_key.get(key)
+        if ob is None:
+            continue
+        if kind == "mesh":
+            c = (pts.min(0) + pts.max(0)) * 0.5
+            T = np.eye(4); T[:3, 3] = c
+            Mc = F @ Ms @ T
+            local = pts - c
+        else:
+            Mc = F @ Ms
+            if pts is None:
+                ev = ob.evaluated_get(depsgraph)
+                local = np.array([tuple(v) for v in ev.bound_box], dtype=np.float64)
+            else:
+                local = pts
+        r = float(np.linalg.norm(local, axis=1).max()) if len(local) else 0.0
+        rk = rank[ob.name]
+        if rk not in hull_by_rank and len(local):
+            hull_by_rank[rk] = _hulls.piece_hull(ob.name, local)
+        lo, hi = local.min(0), local.max(0)
+        box = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        mats.append(Mc); idl.append(ids); wl.append(wts); rl_.append(rows)
+        pidx.append(np.full(len(Mc), rank[ob.name], np.int32))
+        rloc.append(np.full(len(Mc), r))
+        corners.append(np.broadcast_to(box, (len(Mc), 8, 3)))
+    if not mats:
+        return Clones(np.zeros((0, 3)), np.zeros(0)), []
+    M = np.concatenate(mats)
+    rl = np.concatenate(rloc); pi_ = np.concatenate(pidx); cn = np.concatenate(corners)
+    ids = np.concatenate(idl); wts = np.concatenate(wl); rows = np.concatenate(rl_)
+    # ordem dos clones = ID (do node de marcação; senão, ordem das instâncias no GN)
+    o = np.argsort(ids, kind="stable")
+    M, rl, pi_, cn, wts, rows, ids = M[o], rl[o], pi_[o], cn[o], wts[o], rows[o], ids[o]
+    loc, quat, scl = decompose(M)
+    radius = rl * np.abs(scl).max(axis=1)
+    cw = np.einsum("nij,nkj->nki", M[:, :3, :3], cn) + M[:, None, :3, 3]
+    tiny = (Hulls.box([[1e-4, 1e-4, 1e-4]]).pts, Hulls.box([[1, 1, 1]]).nrm)
+    hl = _hulls.build([hull_by_rank.get(k, tiny) for k in range(len(rank))])
+    clones = Clones(loc, radius, cw.reshape(-1, 3).min(0), cw.reshape(-1, 3).max(0),
+                    rest_rot=quat, rest_scale=scl, piece_index=pi_, hulls=hl)
+    for nm, arr in getattr(items, "attrs", {}).items():
+        clones.attrs[nm] = arr[rows]
+    clones.attrs["nmg_weight"] = wts
+    clones.ids = ids
+    clones.marked = bool(getattr(items, "marked", False))
+    names = sorted({o.name for o in coll.objects})
+    return clones, names
+
+
+# ------------------------------------------------------------------ ilhas (sem instâncias)
+def _split_tree(group_attr):
+    """GN temporário: Split to Instances por piece_id ou por ilha."""
+    t = bpy.data.node_groups.new("NMG_tmp_split", "GeometryNodeTree")
+    t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    gi = t.nodes.new("NodeGroupInput"); go = t.nodes.new("NodeGroupOutput")
+    sp = t.nodes.new("GeometryNodeSplitToInstances"); sp.domain = "FACE"
+    if group_attr:
+        na = t.nodes.new("GeometryNodeInputNamedAttribute"); na.data_type = "INT"
+        na.inputs["Name"].default_value = group_attr
+        t.links.new(na.outputs["Attribute"], sp.inputs["Group ID"])
+    else:
+        isl = t.nodes.new("GeometryNodeInputMeshIsland")
+        t.links.new(isl.outputs["Island Index"], sp.inputs["Group ID"])
+    t.links.new(gi.outputs[0], sp.inputs["Geometry"])
+    t.links.new(sp.outputs["Instances"], go.inputs[0])
+    return t
+
+
+def extract_island_pieces(context, src):
+    """Malha sem instâncias → [(malha nova, matriz no mundo)] por ilha/piece_id."""
+    if src.type != "MESH":
+        raise RuntimeError("O objeto não gera instâncias e não é uma malha.")
+    dg = context.evaluated_depsgraph_get()
+    me_eval = bpy.data.meshes.new_from_object(src.evaluated_get(dg), preserve_all_data_layers=True,
+                                              depsgraph=dg)
+    group_attr = "piece_id" if "piece_id" in me_eval.attributes else None
+    tmp_ob = bpy.data.objects.new("NMG_tmp_split", me_eval)
+    context.scene.collection.objects.link(tmp_ob)
+    tmp_ob.matrix_world = src.matrix_world
+    tree = _split_tree(group_attr)
+    tmp_ob.modifiers.new("split", "NODES").node_group = tree
+    pieces = []
+    try:
+        dg = context.evaluated_depsgraph_get()
+        dg.update()
+        mats = [sl.material for sl in src.material_slots]
+        mw = np.array(tmp_ob.matrix_world)
+        for kind, key, ref, Ms, pts, *_r in read_instances(tmp_ob, dg):
+            if kind != "mesh":
+                continue
+            for Mi in Ms:
+                me = ref.copy()
+                for mat in mats[len(me.materials):]:
+                    me.materials.append(mat)
+                pieces.append((me, Matrix((mw @ Mi).tolist())))
+    finally:
+        bpy.data.objects.remove(tmp_ob)
+        bpy.data.meshes.remove(me_eval)
+        bpy.data.node_groups.remove(tree)
+    if not pieces:
+        raise RuntimeError("Nenhum pedaço encontrado no objeto.")
+    return pieces
+
+
+def build_piece_collection(name, pieces, frame_matrix, coll=None):
+    """Pedaços estáticos (ilhas) com pivot no centro do bbox, no espaço da saída."""
+    coll = coll or bpy.data.collections.new(f"NMG_{name}_pieces")
+    inv = frame_matrix.inverted()
+    width = max(4, len(str(len(pieces))))
+    for k, (me, mw) in enumerate(pieces):
+        me.transform(inv @ mw)
+        co = _co(me)
+        c = (co.min(0) + co.max(0)) * 0.5 if len(co) else np.zeros(3)
+        me.transform(Matrix.Translation((-c[0], -c[1], -c[2])))
+        me.name = f"NMG_{name}_{k:0{width}d}"
+        ob = bpy.data.objects.new(me.name, me)
+        ob.location = c
+        ob[OWNED] = True
+        coll.objects.link(ob)
+    return coll
+
+
+def link_collection_objects(name, src_coll):
+    """Collection própria com os MESMOS objetos (ligados, não copiados)."""
+    coll = bpy.data.collections.new(f"NMG_{name}_pieces")
+    for ob in src_coll.all_objects:
+        if is_clonable(ob):
+            coll.objects.link(ob)
+    return coll
+
+
+# ------------------------------------------------------------------ collection / estáticos
+def _object_points(ob, depsgraph):
+    """Pontos (espaço local do objeto) para medir raio e bounding box."""
+    me = None
+    if ob.type == "MESH":
+        me = ob.data if not ob.users_scene else ob.evaluated_get(depsgraph).data
+    if me is not None and len(me.vertices):
+        return _co(me)
+    ev = ob.evaluated_get(depsgraph)
+    return np.array([tuple(c) for c in ev.bound_box], dtype=np.float64)
+
+
+def _basis(ob):
+    """Matriz no mundo. Pedaços fora da cena não são avaliados: usa matrix_basis."""
+    return ob.matrix_world if ob.users_scene else ob.matrix_basis
+
+
+def _clones_from_collection(out_ob, depsgraph):
+    s = out_ob.nakan_mograph
+    coll = s.pieces_collection
+    objs = ordered_objects(coll)
+    n = len(objs)
+    inv = out_ob.matrix_world.inverted()
+    pos = np.zeros((n, 3)); rot = np.zeros((n, 4)); scl = np.ones((n, 3)); rad = np.zeros(n)
+    bmin = np.full(3, np.inf); bmax = np.full(3, -np.inf)
+    hl = []
+    for k, ob in enumerate(objs):
+        # objetos da cena: mundo → espaço da saída. Pedaços próprios (fora da cena)
+        # já guardam a transformação NO espaço da saída.
+        m = (inv @ ob.matrix_world) if ob.users_scene else ob.matrix_basis.copy()
+        loc, q, sc = m.decompose()
+        pos[k] = loc; rot[k] = (q.w, q.x, q.y, q.z); scl[k] = sc
+        pts = _object_points(ob, depsgraph)
+        hl.append(_hulls.piece_hull(ob.name, pts) if len(pts) else
+                  (Hulls.box([[1e-4] * 3]).pts, Hulls.box([[1] * 3]).nrm))
+        M = np.array(m)
+        w = pts @ M[:3, :3].T + M[:3, 3]
+        rad[k] = np.linalg.norm(w - pos[k], axis=1).max() if len(w) else 0.0
+        if len(w):
+            bmin = np.minimum(bmin, w.min(0)); bmax = np.maximum(bmax, w.max(0))
+    if n == 0:
+        bmin = bmax = np.zeros(3)
+    return Clones(pos, rad, bmin, bmax, rest_rot=rot, rest_scale=scl,
+                  hulls=_hulls.build(hl) if hl else None), [o.name for o in objs]
+
+
+# ------------------------------------------------------------------ pontos (Cloner)
+def _attr(geo, name, kind):
+    a = geo.attributes.get(name) if geo is not None else None
+    if a is None or a.domain != "POINT":
+        return None
+    n = len(a.data)
+    if kind == "QUAT" and a.data_type == "QUATERNION":
+        out = np.empty(n * 4, np.float32); a.data.foreach_get("value", out); return out.reshape(-1, 4).astype(np.float64)
+    if kind == "VEC" and a.data_type == "FLOAT_VECTOR":
+        out = np.empty(n * 3, np.float32); a.data.foreach_get("vector", out); return out.reshape(-1, 3).astype(np.float64)
+    if kind == "VEC" and a.data_type == "FLOAT":
+        out = np.empty(n, np.float32); a.data.foreach_get("value", out); return np.repeat(out[:, None], 3, 1).astype(np.float64)
+    if kind == "INT" and a.data_type in {"INT", "INT8"}:
+        out = np.empty(n, np.int32); a.data.foreach_get("value", out); return out.astype(np.int64)
+    return None
+
+
+def read_points(src, depsgraph):
+    """Pontos do objeto avaliado: (pos (N,3), rot (N,4) ou None, scale (N,3) ou None,
+    índice (N,) ou None, normais (N,3) ou None), no espaço local do objeto."""
+    ev = src.evaluated_get(depsgraph)
+    try:
+        gs = bpy.types.GeometrySet.from_evaluated_object(ev)
+    except Exception:
+        gs = None
+    geo = None
+    if gs is not None and gs.pointcloud is not None and len(gs.pointcloud.points):
+        geo = gs.pointcloud
+        pos = _attr(geo, "position", "VEC")
+        nrm = None
+    else:
+        me = gs.mesh if gs is not None else None
+        if me is None and ev.type == "MESH":
+            me = ev.data
+        if me is not None and len(me.vertices):
+            geo = me
+            pos = _co(me)
+            nrm = np.empty(len(me.vertices) * 3, np.float32)
+            me.vertex_normals.foreach_get("vector", nrm)
+            nrm = nrm.reshape(-1, 3).astype(np.float64)
+        elif gs is not None and gs.curves is not None and len(gs.curves.points):
+            geo = gs.curves
+            pos = _attr(geo, "position", "VEC")
+            nrm = None
+        else:
+            return None
+    idx = _attr(geo, "instance_index", "INT")
+    if idx is None:
+        idx = _attr(geo, "piece_index", "INT")
+    read_points.last_attrs = read_attrs(geo.attributes, len(pos), "POINT")
+    return pos, _attr(geo, "rotation", "QUAT"), _attr(geo, "scale", "VEC"), idx, nrm, gs
+
+
+read_points.last_attrs = {}
+
+
+def _z_to(nrm):
+    """Quaternions que levam +Z até cada normal."""
+    n = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+    z = np.array([0.0, 0.0, 1.0])
+    axis = np.cross(np.broadcast_to(z, n.shape), n)
+    w = 1.0 + n[:, 2]
+    q = np.concatenate([w[:, None], axis], axis=1)
+    flip = w < 1e-8                                    # normal = −Z
+    q[flip] = [0.0, 1.0, 0.0, 0.0]
+    return q / np.linalg.norm(q, axis=1, keepdims=True)
+
+
+def clone_targets(s):
+    if s.clone_mode == "OBJECT":
+        return [s.clone_object] if s.clone_object is not None else []
+    if s.clone_collection is None:
+        return []
+    return [o for o in ordered_objects(s.clone_collection) if is_clonable(o)]
+
+
+def _clones_from_points(out_ob, depsgraph):
+    from .engine.quat import quat_to_matrix
+    s = out_ob.nakan_mograph
+    src = s.source_object
+    coll = s.pieces_collection
+    targets = clone_targets(s)
+    data = read_points(src, depsgraph) if src is not None else None
+    if not targets or data is None:
+        return Clones(np.zeros((0, 3)), np.zeros(0)), []
+    pos, rot, scl, idx, nrm, _gs = data
+    n = len(pos)
+    # collection de pedaços = os alvos (ligados, não copiados)
+    names = {o.name for o in targets}
+    for o in list(coll.objects):
+        if o.name not in names:
+            coll.objects.unlink(o)
+    for o in targets:
+        if o.name not in coll.objects:
+            coll.objects.link(o)
+    rank = {o.name: i for i, o in enumerate(ordered_objects(coll))}
+    nt = len(targets)
+    if s.variant == "SEQUENCE":
+        choice = np.arange(n) % nt
+    elif s.variant == "ATTRIBUTE" and idx is not None:
+        choice = np.mod(idx, nt)
+    else:
+        choice = np.random.default_rng([int(s.variant_seed) & 0xFFFFFFFF, 7]).integers(0, nt, n)
+    trank = np.array([rank[o.name] for o in targets])
+    pidx = trank[choice]
+    if rot is None:
+        rot = _z_to(nrm) if (s.align_normal and nrm is not None) else np.tile([1.0, 0.0, 0.0, 0.0], (n, 1))
+    if scl is None:
+        scl = np.ones((n, 3))
+    F = np.array(out_ob.matrix_world.inverted() @ src.matrix_world)
+    M = np.zeros((n, 4, 4)); M[:, 3, 3] = 1
+    M[:, :3, :3] = quat_to_matrix(rot) * scl[:, None, :]
+    M[:, :3, 3] = pos
+    M = F[None] @ M
+    loc, quat, sc = decompose(M)
+    # forma de cada alvo (pontos locais do objeto)
+    hl = []; rloc = np.zeros(len(rank)); boxes = np.zeros((len(rank), 8, 3))
+    by_rank = {rank[o.name]: o for o in targets}
+    for k in range(len(rank)):
+        o = by_rank.get(k)
+        pts = _object_points(o, depsgraph) if o is not None else np.zeros((1, 3))
+        hl.append(_hulls.piece_hull(o.name, pts) if o is not None and len(pts) else
+                  (Hulls.box([[1e-4] * 3]).pts, Hulls.box([[1] * 3]).nrm))
+        rloc[k] = float(np.linalg.norm(pts, axis=1).max()) if len(pts) else 0.0
+        lo, hi = pts.min(0), pts.max(0)
+        boxes[k] = [[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+    radius = rloc[pidx] * np.abs(sc).max(axis=1)
+    cw = np.einsum("nij,nkj->nki", M[:, :3, :3], boxes[pidx]) + M[:, None, :3, 3]
+    c = Clones(loc, radius, cw.reshape(-1, 3).min(0), cw.reshape(-1, 3).max(0),
+               rest_rot=quat, rest_scale=sc, piece_index=pidx, hulls=_hulls.build(hl))
+    c.attrs.update(read_points.last_attrs)
+    if "id" in c.attrs and np.asarray(c.attrs["id"]).ndim == 1:
+        c.ids = np.asarray(c.attrs["id"]).astype(np.int64)
+    return c, sorted(names)
+
+
+def build_clones(out_ob, depsgraph):
+    """Monta os Clones no espaço do objeto de saída."""
+    s = out_ob.nakan_mograph
+    if s.pieces_collection is None:
+        return Clones(np.zeros((0, 3)), np.zeros(0)), []
+    if s.source_type == "POINTS":
+        return _clones_from_points(out_ob, depsgraph)
+    if s.source_type == "OBJECT" and s.source_object is not None:
+        items = read_instances(s.source_object, depsgraph)
+        if items:
+            return _clones_from_instances(out_ob, items, depsgraph)
+    return _clones_from_collection(out_ob, depsgraph)
