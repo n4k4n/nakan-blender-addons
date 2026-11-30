@@ -9,7 +9,9 @@ import numpy as np
 from . import core, path
 
 
-def _selected_and_dist(cob):
+def _selected_and_dist(cob, along_path=False):
+    """Distance from each point to the nearest selected one. along_path: measured along the
+    curve through the neighbours (like Blender's Connected Only), not straight through space."""
     sp = cob.data.splines[0]
     n = len(sp.bezier_points)
     sel = np.zeros(n, bool)
@@ -19,7 +21,12 @@ def _selected_and_dist(cob):
     co = co @ M[:3, :3].T + M[:3, 3]
     if not sel.any():
         return sel, np.full(n, np.inf)
-    d = np.min(np.linalg.norm(co[:, None] - co[sel][None], axis=2), axis=1)
+    if along_path:
+        # same as Blender's Connected Only on curves: summed point-to-point distance
+        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(co, axis=0), axis=1))]
+        d = np.min(np.abs(s[:, None] - s[sel][None]), axis=1)
+    else:
+        d = np.min(np.linalg.norm(co[:, None] - co[sel][None], axis=2), axis=1)
     return sel, d
 
 
@@ -40,7 +47,7 @@ class NKPATH_OT_retime(bpy.types.Operator):
 
     def _weights(self, context):
         ts = context.scene.tool_settings
-        sel, d = _selected_and_dist(self.cob)
+        sel, d = _selected_and_dist(self.cob, ts.use_proportional_connected)
         if ts.use_proportional_edit:
             w = core.falloff_weight(d, ts.proportional_size, ts.proportional_edit_falloff)
             w[sel] = 1.0
@@ -63,7 +70,8 @@ class NKPATH_OT_retime(bpy.types.Operator):
     def _header(self, context):
         ts = context.scene.tool_settings
         typed = f"  [{self.typed}]" if self.typed else ""
-        prop = f"   Proportional: {ts.proportional_size:.2f}" if ts.use_proportional_edit else ""
+        prop = (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if ts.use_proportional_connected else "")
+                if ts.use_proportional_edit else "")
         mode = "Ripple" if self.cob.nkpath.retime_mode == "RIPPLE" else "Local"
         context.area.header_text_set(f"Time shift: {self.delta:+.1f} frames{typed}   ({mode}){prop}"
                                      "   Ctrl: whole frames · Esc: cancel")

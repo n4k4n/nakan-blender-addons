@@ -468,6 +468,17 @@ def _parent_label(ob, bone):
     return f"{par.name} › {pbone}" if pbone else par.name
 
 
+def _proportional_row(layout, context):
+    """Proportional editing that follows the path (neighbours in order, not the nearest
+    points in space). It's Blender's Connected Only, used by Alt+S and by Ctrl+T."""
+    ts = context.scene.tool_settings
+    row = layout.row(align=True)
+    row.prop(ts, "use_proportional_edit", text="", icon="PROP_ON" if ts.use_proportional_edit else "PROP_OFF")
+    sub = row.row(align=True)
+    sub.active = ts.use_proportional_edit
+    sub.prop(ts, "use_proportional_connected", text="Along the Path", toggle=True, icon="CON_FOLLOWPATH")
+
+
 class NKPATH_PT_main(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -592,6 +603,7 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         if s.written_end > s.written_start and (s.written_start, s.written_end) != (s.frame_start, s.frame_end):
             _wrap(layout, context, f"With time shifts the keys go from {s.written_start} to {s.written_end}.", "TIME")
         _wrap(layout, context, "Alt+S on a point: bigger radius = slower around it.", "IPO_EASE_IN_OUT")
+        _proportional_row(layout, context)
         col = layout.column(align=True)
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
         col.operator("nkpath.match_timing", icon="KEYFRAME")
@@ -610,6 +622,7 @@ class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
             _wrap(layout, context, "The points after them move too.")
         else:
             _wrap(layout, context, "Only the selected points move. Neighbors are pushed when bumped.")
+        _proportional_row(layout, context)
         layout.prop(s, "frames_per_degree")
         layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
 
@@ -655,7 +668,8 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
         for icon, text in (("EDITMODE_HLT", "Tab: edit points and handles"),
                            ("IPO_EASE_IN_OUT", "Alt+S: easing (radius)"),
                            ("TIME", "Ctrl+T: shift in time"),
-                           ("PROP_ON", "O: proportional, wheel: size")):
+                           ("PROP_ON", "O: proportional, wheel: size"),
+                           ("CON_FOLLOWPATH", "Along the Path: neighbours first")):
             col.label(text=text, icon=icon)
 
 
