@@ -535,3 +535,62 @@ def vertex_w(P, HL, HR, radii):
     K = len(P)
     vidx = np.r_[0, [np.nonzero(seg == k - 1)[0][-1] for k in range(1, K - 1)], len(pos) - 1] if K > 2 else np.array([0, len(pos) - 1])
     return W[vidx]
+
+
+def smooth_easing(P, HL, HR, frames, radii, strength=0.5, movable=None):
+    """Radii for fixed point frames: the speed flows across the points (no jump when the
+    object passes a point) while the radii change gently from point to point, instead of
+    alternating. strength 0 = only continuity, 1 = radii as even as possible.
+    movable: only these radii change (the rest are kept)."""
+    P = np.asarray(P, float)
+    K = len(P)
+    frames = np.asarray(frames, float)
+    radii = np.asarray(radii, float)
+    if K < 3:
+        return radii.copy()
+    L = segment_lengths(P, HL, HR)
+    dt = np.diff(frames)
+    if (dt <= 0).any() or L.sum() <= 0:
+        return radii.copy()
+    mov = np.ones(K, bool) if movable is None else np.asarray(movable, bool)
+    lam = 0.05 + 2.0 * float(np.clip(strength, 0.0, 1.0))
+    # unknowns: the K radii and the overall speed c. Speed in stretch k is
+    # (L_k (r_k + r_k+1) / 2) / dt_k ; equal speeds on both sides of every point.
+    rows, rhs = [], []
+    c0 = L.sum() / dt.sum()
+    for k in range(K - 1):
+        row = np.zeros(K + 1)
+        row[k] += L[k] / (2 * dt[k] * c0)
+        row[k + 1] += L[k] / (2 * dt[k] * c0)
+        row[K] = -1.0
+        rows.append(row); rhs.append(0.0)
+    for k in range(K - 1):                       # gentle change from point to point
+        row = np.zeros(K + 1); row[k] = lam; row[k + 1] = -lam
+        rows.append(row); rhs.append(0.0)
+    row = np.zeros(K + 1); row[:K] = 1.0 / K; rows.append(row * 10); rhs.append(10.0)   # mean radius 1
+    A = np.array(rows); b = np.array(rhs)
+    fixed = ~np.r_[mov, True]
+    x = np.r_[radii, 1.0]
+    lo = 0.05
+    for _ in range(K):
+        free = ~fixed
+        sol = np.linalg.lstsq(A[:, free], b - A[:, fixed] @ x[fixed], rcond=None)[0]
+        x[free] = sol
+        bad = (x[:K] < lo) & free[:K]
+        if not bad.any():
+            break
+        x[:K][bad] = lo; fixed[:K] |= bad
+    out = np.clip(x[:K], lo, 50.0)
+    if movable is None:
+        return out
+    return np.where(mov, out, radii)
+
+
+def speed_jumps(P, HL, HR, frames, radii):
+    """Speed change at each inner point (ratio, 1 = no jump), for checking."""
+    L = segment_lengths(P, HL, HR)
+    dt = np.diff(np.asarray(frames, float))
+    r = np.asarray(radii, float)
+    W = L * (r[:-1] + r[1:]) / 2
+    v_out = W / dt                               # divided by r_k on both sides: cancels
+    return np.maximum(v_out[1:], v_out[:-1]) / np.maximum(np.minimum(v_out[1:], v_out[:-1]), 1e-12)

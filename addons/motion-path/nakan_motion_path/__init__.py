@@ -11,7 +11,7 @@ import numpy as np
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty,
                        StringProperty)
 
-from . import anim, core, path, overlay, retime
+from . import easing, anim, core, path, overlay, retime
 
 
 def _resync(self, context):
@@ -192,6 +192,44 @@ class NKPATH_OT_even_speed(bpy.types.Operator):
         c.data.update_tag()
         path.ensure_frames(c)
         path.sync(c)
+        return {"FINISHED"}
+
+
+class NKPATH_OT_smooth_easing(bpy.types.Operator):
+    bl_idname = "nkpath.smooth_easing"
+    bl_label = "Smooth Easing"
+    bl_description = ("Recalculate the radii so the speed flows through the points without jumps and the radii "
+                      "change gently. Every point keeps its frame. In Edit Mode with points selected, only those")
+    bl_options = {"REGISTER", "UNDO"}
+
+    strength: FloatProperty(name="Evenness", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
+                            description="0 = only no speed jumps at the points, 1 = radii as even as possible")
+
+    @classmethod
+    def poll(cls, context):
+        return _active_path(context) is not None
+
+    def execute(self, context):
+        c = _active_path(context)
+        sp = c.data.splines[0]
+        bp = sp.bezier_points
+        n = len(bp)
+        if n < 3:
+            self.report({"WARNING"}, "The path needs at least 3 points.")
+            return {"CANCELLED"}
+        frames = path.ensure_frames(c)
+        get = lambda key: (lambda a: (bp.foreach_get(key, a), a.reshape(-1, 3))[1])(np.empty(n * 3))
+        P, HL, HR = get("co"), get("handle_left"), get("handle_right")
+        r = np.empty(n); bp.foreach_get("radius", r)
+        sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
+        movable = sel if (context.mode == "EDIT_CURVE" and sel.any()) else None
+        before = core.speed_jumps(P, HL, HR, frames, r).max()
+        r2 = core.smooth_easing(P, HL, HR, frames, r, self.strength, movable)
+        bp.foreach_set("radius", r2)
+        c.data.update_tag()
+        path.sync(c)
+        after = core.speed_jumps(P, HL, HR, frames, r2).max()
+        self.report({"INFO"}, f"Easing smoothed: biggest speed jump at a point {before:.1f}× → {after:.1f}×. Frames kept.")
         return {"FINISHED"}
 
 
@@ -626,6 +664,7 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         _wrap(layout, context, "Alt+S on a point: bigger radius = slower around it. Only the easing changes: every point stays on its frame.", "IPO_EASE_IN_OUT")
         _proportional_row(layout, context)
         col = layout.column(align=True)
+        col.operator("nkpath.smooth_easing", icon="IPO_SINE")
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
         col.operator("nkpath.match_timing", icon="KEYFRAME")
 
@@ -696,7 +735,7 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
             col.label(text=text, icon=icon)
 
 
-classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
+classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_smooth_easing, NKPATH_OT_match_timing,
            NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
            NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_bake, NKPATH_PT_options, NKPATH_PT_shortcuts)
 
@@ -708,11 +747,13 @@ def register():
     if path.on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(path.on_depsgraph_update)
     retime.register()
+    easing.register()
     overlay.enable()
 
 
 def unregister():
     overlay.disable()
+    easing.unregister()
     retime.unregister()
     if path.on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(path.on_depsgraph_update)

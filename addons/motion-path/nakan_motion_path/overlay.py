@@ -63,7 +63,6 @@ def draw_view():
             gpu.state.point_size_set(9.0)
             sh.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
             batch_for_shader(sh, "POINTS", {"pos": [tuple(pos[i])]}).draw(sh)
-    _draw_proportional(context, sh, batch_for_shader)
     gpu.state.point_size_set(1.0)
     gpu.state.blend_set("NONE")
 
@@ -83,10 +82,14 @@ def proportional_weights(context, cob):
     return w
 
 
-def _draw_proportional(context, sh, batch_for_shader):
-    """Edit Mode + proportional on: points coloured by influence, red = fully, black = not."""
+def _draw_proportional_px(context):
+    """Edit Mode + proportional on: a small round dot on each point, red = moves fully,
+    black = not at all, so you see the influence (it follows the wheel live in Alt+S/Ctrl+T)."""
     import gpu
+    import math
     import numpy as np
+    from gpu_extras.batch import batch_for_shader
+    from bpy_extras.view3d_utils import location_3d_to_region_2d
     ob = context.active_object
     if (ob is None or context.mode != "EDIT_CURVE" or ob.type != "CURVE" or not ob.nkpath.is_path
             or not len(ob.data.splines)):
@@ -97,20 +100,39 @@ def _draw_proportional(context, sh, batch_for_shader):
         return
     if w is None:
         return
+    region, rv3d = context.region, context.region_data
     sp = ob.data.splines[0]
     n = len(sp.bezier_points)
     co = np.empty(n * 3); sp.bezier_points.foreach_get("co", co); co = co.reshape(-1, 3)
     M = np.array(ob.matrix_world)
     co = co @ M[:3, :3].T + M[:3, 3]
-    gpu.state.point_size_set(13.0)
-    sh.bind()
-    # outline so black points stay visible on a dark background
-    sh.uniform_float("color", (0.75, 0.75, 0.75, 0.9))
-    batch_for_shader(sh, "POINTS", {"pos": [tuple(p) for p in co]}).draw(sh)
-    gpu.state.point_size_set(10.0)
+    scale = context.preferences.system.ui_scale or 1.0
+    r_in, r_out = 3.2 * scale, 4.4 * scale
+    seg = 14
+    ring = [(math.cos(2 * math.pi * i / seg), math.sin(2 * math.pi * i / seg)) for i in range(seg)]
+    dark, fill = [], []
+    cols = []
     for p, x in zip(co, np.clip(w, 0.0, 1.0)):
-        sh.uniform_float("color", (0.05 + 0.95 * x, 0.05 * (1 - x), 0.05 * (1 - x), 1.0))
-        batch_for_shader(sh, "POINTS", {"pos": [tuple(p)]}).draw(sh)
+        xy = location_3d_to_region_2d(region, rv3d, p)
+        if xy is None:
+            continue
+        for i in range(seg):
+            a, b = ring[i], ring[(i + 1) % seg]
+            dark += [(xy.x, xy.y), (xy.x + a[0] * r_out, xy.y + a[1] * r_out), (xy.x + b[0] * r_out, xy.y + b[1] * r_out)]
+            fill += [(xy.x, xy.y), (xy.x + a[0] * r_in, xy.y + a[1] * r_in), (xy.x + b[0] * r_in, xy.y + b[1] * r_in)]
+            c = (0.08 + 0.92 * x, 0.08 * (1 - x) + 0.12 * x, 0.08 * (1 - x) + 0.1 * x, 1.0)
+            cols += [c, c, c]
+    if not fill:
+        return
+    gpu.state.blend_set("ALPHA")
+    sh = gpu.shader.from_builtin("UNIFORM_COLOR")
+    sh.bind()
+    sh.uniform_float("color", (0.0, 0.0, 0.0, 0.55))       # thin dark rim, reads on any background
+    batch_for_shader(sh, "TRIS", {"pos": dark}).draw(sh)
+    shc = gpu.shader.from_builtin("SMOOTH_COLOR")
+    shc.bind()
+    batch_for_shader(shc, "TRIS", {"pos": fill, "color": cols}).draw(shc)
+    gpu.state.blend_set("NONE")
 
 
 def draw_px():
@@ -120,6 +142,10 @@ def draw_px():
     region, rv3d = context.region, context.region_data
     if region is None or rv3d is None:
         return
+    try:
+        _draw_proportional_px(context)
+    except Exception:
+        pass
     try:
         paths = [c for c in _visible_paths(context) if c.select_get()]
     except Exception:
