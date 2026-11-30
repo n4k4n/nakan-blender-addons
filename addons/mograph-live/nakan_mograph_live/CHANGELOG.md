@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.16.0 — Canais, Cascata por ID e Tracer
+- Node "NMG Marcar MoGraph" ganhou **Principal** e **Canal**. Vários nodes no mesmo GN
+  (juntados com Join Geometry) marcam grupos diferentes: as marcadas com Principal viram
+  os clones; as outras ficam guardadas como alvo no seu Canal e não aparecem.
+  Arquivos com o node antigo são atualizados ao abrir (Principal ligado = comportamento de antes).
+- Inheritance → **Canal da fonte**: cada clone vai para a instância alvo do Canal com o mesmo ID
+  (sem par pelo ID, usa a ordem). Os alvos acompanham animações do GN, no Live Edit e no bake.
+- Falloff **Cascata por ID**: um clone depois do outro, na ordem do ID, com Início, Espaçamento e
+  Duração em frames (espaçamento menor que a duração = movimentos sobrepostos) e opção do último
+  ao primeiro. Já vem com Contorno Smooth.
+- Node **NMG Tracer** e botão "Criar Tracer" (Saída e utilidades): curva pelos clones na ordem do
+  ID, suave ou em retas com cantos arredondados, Início/Fim para desenrolar, Fechar e Espessura (tubo).
+
 ## 0.15.2
 - Escala uniforme: o painel mostra um campo só (era o único que valia); o cadeado ao lado libera X, Y e Z, que começam com o valor de X.
 

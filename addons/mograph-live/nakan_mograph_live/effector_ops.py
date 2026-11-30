@@ -167,6 +167,10 @@ class NMG_OT_falloff_add(bpy.types.Operator):
         f.shape = self.shape
         if len(owner.falloffs) > 1:
             f.blend = "MAX"
+        if self.shape == "CASCADE":
+            f.cascade_start = float(context.scene.frame_current)
+            f.contour = "SMOOTH"            # cada clone acelera e freia
+            f.show_remap = True
         if self.shape in EMPTY_DISPLAY:
             c, size = _clones_center_size(ob)
             label = dict((k, n) for k, n, *_ in FALLOFF_SHAPES)[self.shape]

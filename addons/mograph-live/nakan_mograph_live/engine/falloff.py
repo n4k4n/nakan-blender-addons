@@ -15,6 +15,9 @@ Formas (espaço local do Empty; tamanho 1 = tamanho de exibição do Empty):
   GEOMETRY  distância até a superfície/volume de um objeto (malha, inclusive gerada no GN)
   ATTRIBUTE peso por clone vindo do GN (entrada Peso do node "NMG Marcar MoGraph")
   DECAY     (memória) como Freeze, mas o que ficou some aos poucos (Taxa por frame)
+  CASCADE   um clone depois do outro, na ordem do ID: cada um vai de 0 a 1 em Duração
+            frames, começando Início + posição × Espaçamento (espaçamento menor que a
+            duração = movimentos se sobrepõem)
 Softness: largura da borda suave (fração do tamanho). Invert. Combinação com os
 falloffs anteriores: ADD, SUBTRACT, MULTIPLY, MIN, MAX.
 Remapeamento por camada (antes de Invert/Peso): Contorno (Smooth, Ease In/Out,
@@ -27,7 +30,7 @@ from .noise import noise3
 from . import formula as _formula
 
 TEMPORAL = ("FREEZE", "DECAY")
-NO_EMPTY = ("INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE")
+NO_EMPTY = ("INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE", "CASCADE")
 FIELD_DATA = {}      # GEOMETRY: chave → peso por clone (calculado do lado do Blender)
 TEXTURES = {}        # chave → imagem (H, W, 4) float, preenchido pelo lado do Blender
 
@@ -51,6 +54,10 @@ class FalloffSpec:
     tex_key: object = None
     rate: float = 0.1               # DECAY: quanto some por frame
     attr: str = "nmg_weight"        # ATTRIBUTE: nome do atributo do GN
+    cascade_start: float = 1.0      # CASCADE: frame em que o primeiro clone começa
+    cascade_spacing: float = 2.0    # CASCADE: frames entre o início de um clone e o do próximo
+    cascade_duration: float = 12.0  # CASCADE: frames que cada clone leva de 0 a 1
+    cascade_reverse: bool = False   # CASCADE: do último para o primeiro
 
 
 def _smooth(t):
@@ -136,6 +143,16 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
         w = np.asarray(v, dtype=np.float64) if v is not None and len(v) == n else np.zeros(n)
     elif f.shape == "RANDOM":
         w = np.random.default_rng([int(f.noise_seed) & 0xFFFFFFFF, 41]).random(n)
+    elif f.shape == "CASCADE":
+        c = ctx or {}
+        rank = np.asarray(c.get("index", np.arange(n)), dtype=np.float64)
+        if len(rank) != n:
+            rank = np.arange(n, dtype=np.float64)
+        if f.cascade_reverse:
+            rank = (n - 1) - rank
+        frame = float(c.get("frame", 0.0))
+        dur = max(float(f.cascade_duration), 1e-6)
+        w = np.clip((frame - float(f.cascade_start) - rank * float(f.cascade_spacing)) / dur, 0.0, 1.0)
     elif f.shape == "FORMULA":
         c = dict(ctx or {}); c["seed"] = f.noise_seed
         w = np.clip(_formula.evaluate(f.formula, n, c, points, acc), 0.0, 1.0)

@@ -16,7 +16,8 @@ FRACTURE_DEBOUNCE = 0.12  # s parado no slider antes de refazer a fratura
 class _RT:
     __slots__ = ("pipeline", "names", "dirty", "source_dirty", "live", "stop", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
-                 "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names")
+                 "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names",
+                 "channels")
 
     def __init__(self):
         self.pipeline = None
@@ -40,6 +41,7 @@ class _RT:
         self.weight_names = []
         self.edit_t = 0.0             # última edição do usuário (arrastar slider)
         self.preroll_pending = False  # pré-roll adiado até o slider parar
+        self.channels = {}            # alvos dos canais da fonte (Inheritance → Canal da fonte)
 
 
 _state = {}
@@ -227,6 +229,33 @@ def inherit_key(ob, src):
     return key
 
 
+def channel_inherit_key(ob, channel):
+    """Inheritance → Canal da fonte: o alvo de cada clone é a instância do canal com o mesmo ID.
+    Sem par pelo ID, usa a mesma posição na ordem (k-ésimo clone → k-ésimo alvo, repetindo)."""
+    from .engine import effectors as _ef
+    r = peek(ob)
+    if r is None or r.pipeline is None:
+        return None
+    data = (r.channels or {}).get(int(channel))
+    if data is None or not len(data[0]):
+        return None
+    tids, P, Q, S = data
+    cids = np.asarray(getattr(r.pipeline.clones, "ids", np.arange(len(r.pipeline.clones))))
+    n, m = len(cids), len(tids)
+    k = np.arange(n) % m                      # fallback pela ordem
+    pos_in = np.searchsorted(tids, cids)      # tids já vem ordenado
+    pos_in = np.clip(pos_in, 0, m - 1)
+    hit = tids[pos_in] == cids
+    k[hit] = pos_in[hit]
+    key = ("chan", ob.name, int(channel), n, round(float(P.sum()), 6), round(float(Q.sum()), 6),
+           round(float(S.sum()), 6), int(hit.sum()))
+    _ef.INHERIT_DATA[key] = (P[k], Q[k], S[k])
+    if len(_ef.INHERIT_DATA) > 64:
+        for kk in list(_ef.INHERIT_DATA)[:-32]:
+            del _ef.INHERIT_DATA[kk]
+    return key
+
+
 def geometry_field_key(ob, f):
     """Peso por clone pela distância até o objeto do falloff (BVH da malha avaliada)."""
     from .engine import falloff as _fo
@@ -307,7 +336,10 @@ def falloff_specs(ob, falloffs):
                                out_max=float(f.out_max), formula=f.formula if f.shape == "FORMULA" else "",
                                tex_key=texture_key(f.image) if f.shape == "TEXTURE" else
                                (geometry_field_key(ob, f) if f.shape == "GEOMETRY" else None),
-                               rate=float(f.rate), attr=f.attr_name if f.shape == "ATTRIBUTE" else ""))
+                               rate=float(f.rate), attr=f.attr_name if f.shape == "ATTRIBUTE" else "",
+                               cascade_start=float(f.cascade_start), cascade_spacing=float(f.cascade_spacing),
+                               cascade_duration=float(f.cascade_duration),
+                               cascade_reverse=bool(f.cascade_reverse)))
     return tuple(out)
 
 
@@ -331,9 +363,12 @@ def effector_specs(ob, with_map=False):
             tgt = tuple(round(v, 7) for v in (to_out @ e.target.matrix_world.translation))
         tex = None; pinv = tuple(np.eye(4).ravel())
         if e.kind == "INHERIT":
-            if e.target is None:
+            if e.inherit_mode == "CHANNEL":
+                tex = channel_inherit_key(ob, e.inherit_channel)
+            elif e.target is None:
                 continue
-            tex = inherit_key(ob, e.target)
+            else:
+                tex = inherit_key(ob, e.target)
             if tex is None:
                 continue
         if e.kind == "GN":
@@ -514,6 +549,7 @@ def ensure_pipeline(ob, depsgraph=None, force=False):
             if old is not None and not force:
                 r.pipeline.adopt(old)          # quem continua existindo mantém a memória
         r.names = names
+        r.channels = getattr(clones, "channels", {}) or {}   # alvos podem mudar mesmo com os clones iguais
         r.source_dirty = False
     return r
 

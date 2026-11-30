@@ -17,6 +17,9 @@ I spent years with MoGraph in Cinema 4D: fracture something, stack a few effecto
 - **Live Edit**: everything recalculates while you drag a slider or play the timeline, with the weight of the selected effector shown on the clones.
 - **Bake into the .blend**: all frames are stored in the file, with motion blur. Render farms don't need the add-on.
 - **Deep Geometry Nodes integration**: attributes from your node tree reach the clones and come back out, a node marks which instances become clones, and the result can be read in any other Geometry Nodes tree.
+- **Channels**: in one Geometry Nodes tree, tag some instances as the main clones and others as targets in numbered channels. Inheritance sends each clone to the target with the same ID, so you can morph from one arrangement to another without extra objects.
+- **ID Cascade falloff**: clones move one after another in ID order, with a start frame, the spacing between them and how long each one takes. Shorter spacing than duration makes the moves overlap.
+- **Tracer**: a curve through the clones in ID order, smooth or with rounded corners, that grows with an animated End and can become a tube. It follows the clones live and from the bake, like Cinema 4D's Tracer.
 
 ## How to use
 
@@ -31,6 +34,15 @@ I spent years with MoGraph in Cinema 4D: fracture something, stack a few effecto
 9. When you like it, click **Sair do Live Edit** (exit), set the frame range in **Bake** and click **Bake**. The timeline now plays from the bake, and the file renders anywhere, without the add-on.
 10. To change something, click **Live Edit** again, edit, and bake again. **Limpar bake** removes the bake.
 11. In **Saída e utilidades** (Output and utilities): send the result to another Geometry Nodes tree, refresh the source after editing it, show or hide the original, or **Realizar** (realize) the clones as real objects.
+
+### Morph between two arrangements, in cascade, with a curve
+
+1. In your Geometry Nodes tree, add the **NMG Marcar MoGraph** node (button in the panel, or Add > Group) after the instances that should be the clones, with **Principal** on.
+2. Add another NMG Marcar MoGraph after the target instances, with **Principal** off and **Canal** 1. Join both with Join Geometry. The **ID** input pairs each clone with its target.
+3. Generate the MoGraph from that object. Only the main instances become clones; the targets stay hidden.
+4. Add an **Inheritance** effector, set it to **Canal da fonte** (source channel) and Canal 1.
+5. In its falloff, add **Cascata por ID** (ID cascade): set Início (start frame), Espaçamento (frames between clones) and Duração (frames each one takes).
+6. In **Saída e utilidades**, click **Criar Tracer** (create tracer). Animate **Fim** (end) from 0 to 1 to grow the curve, and use **Espessura** (thickness) for a tube.
 
 Tips:
 - Fracture works best on closed meshes. For an open mesh, turn on **Watertight**.

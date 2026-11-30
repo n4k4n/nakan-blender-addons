@@ -323,7 +323,7 @@ def needs_per_frame(ob, _seen=None):
                 continue
             if f.shape == "NOISE" and f.noise_speed != 0:
                 return True
-            if f.shape in {"FREEZE", "DECAY"} or (f.shape == "FORMULA" and uses_time(f.formula)):
+            if f.shape in {"FREEZE", "DECAY", "CASCADE"} or (f.shape == "FORMULA" and uses_time(f.formula)):
                 return True
     if any(f.enabled and f.shape == "NOISE" and f.noise_speed != 0 for f in s.push_apart.falloffs):
         return True
@@ -437,6 +437,15 @@ class NMG_OT_bake(bpy.types.Operator):
             if not (np.allclose(a.rest_pos, b.rest_pos) and np.allclose(a.rest_rot, b.rest_rot)
                     and np.allclose(a.rest_scale, b.rest_scale)):
                 return True
+            # alvos dos canais (Inheritance → Canal da fonte) animados no GN
+            ca, cb = getattr(a, "channels", {}) or {}, getattr(b, "channels", {}) or {}
+            if ca.keys() != cb.keys():
+                return True
+            for k in ca:
+                if len(ca[k][1]) != len(cb[k][1]) or not (np.allclose(ca[k][1], cb[k][1])
+                                                          and np.allclose(ca[k][2], cb[k][2])
+                                                          and np.allclose(ca[k][3], cb[k][3])):
+                    return True
         return False
 
     def _step(self, budget):

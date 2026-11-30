@@ -85,6 +85,8 @@ def read_attrs(attributes, n, domain=None):
 MARK = "nmg_mark"          # gravados pelo node group "NMG Marcar MoGraph"
 MARK_ID = "nmg_id"
 MARK_W = "nmg_weight"
+MARK_MAIN = "nmg_main"     # marcadas com Principal viram clones; as outras são alvo de um canal
+MARK_CH = "nmg_channel"
 
 
 def _inst_attr(ip, name, n, dtype):
@@ -121,10 +123,23 @@ def _flatten(gs, M, path, out, src, depth=0, keep=None, info=None, inh=None):
         if ids is None:
             ids = _inst_attr(ip, "id", n, np.int64)       # ID do GN (Distribute, Simulation…)
         wts = _inst_attr(ip, MARK_W, n, np.float32)
+        main = _inst_attr(ip, MARK_MAIN, n, bool)
         if info is not None:
             info["marked"] = mark is not None
         allowed = mark if mark is not None else np.ones(n, bool)
         ids = ids if ids is not None else np.arange(n)
+        if mark is not None and main is not None:
+            # alvos (marcadas sem Principal): guardados por canal, no espaço local da fonte
+            tgt = mark & ~main
+            if info is not None and tgt.any():
+                ch = _inst_attr(ip, MARK_CH, n, np.int64)
+                ch = ch if ch is not None else np.ones(n, np.int64)
+                chans = {}
+                for c in np.unique(ch[tgt]):
+                    sel = np.nonzero(tgt & (ch == c))[0]
+                    chans[int(c)] = (ids[sel].copy(), Ms[sel].copy())
+                info["channels"] = chans
+            allowed = mark & main
         wts = wts.astype(np.float64) if wts is not None else np.ones(n)
         extra = read_attrs(ip.attributes, n)
         extra.pop(MARK_ID, None)
@@ -169,6 +184,7 @@ class InstanceRead(list):
     gs = None
     marked = False
     attrs = {}
+    channels = {}
 
 
 def read_instances(src, depsgraph):
@@ -200,6 +216,7 @@ def read_instances(src, depsgraph):
     res.gs = keep
     res.marked = bool(info.get("marked"))
     res.attrs = info.get("attrs", {})
+    res.channels = info.get("channels", {})
     return res
 
 
@@ -327,8 +344,21 @@ def _clones_from_instances(out_ob, items, depsgraph):
     clones.attrs["nmg_weight"] = wts
     clones.ids = ids
     clones.marked = bool(getattr(items, "marked", False))
+    clones.channels = _channels_out(items, F)
     names = sorted({o.name for o in coll.objects})
     return clones, names
+
+
+def _channels_out(items, F):
+    """Alvos por canal no espaço da saída: {canal: (ids, pos, rot, escala)}, ordenados por ID."""
+    out = {}
+    for c, (ids, Ms) in getattr(items, "channels", {}).items():
+        if not len(ids):
+            continue
+        o = np.argsort(ids, kind="stable")
+        loc, quat, scl = decompose(F @ Ms[o])
+        out[c] = (np.asarray(ids)[o], loc, quat, scl)
+    return out
 
 
 # ------------------------------------------------------------------ ilhas (sem instâncias)

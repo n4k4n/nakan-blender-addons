@@ -36,6 +36,7 @@ class Clones:
         self.attrs = {}      # atributos por clone vindos do GN (ex.: "weight" do node de marcação)
         self.ids = np.arange(n)   # identidade estável (node de marcação / atributo id / índice)
         self.marked = False  # fonte usa o node "NMG Marcar MoGraph"
+        self.channels = {}   # alvos marcados sem Principal: {canal: (ids, pos, rot, escala)}
         if len(self.radius) != n:
             raise ValueError("radius e rest_pos com tamanhos diferentes")
         if bbox_min is None or bbox_max is None:

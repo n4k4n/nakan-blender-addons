@@ -97,6 +97,8 @@ FALLOFF_SHAPES = [
     ("DECAY", "Decay", "Memória: o que foi atingido fica e some aos poucos (rastro)", "MOD_TIME", 11),
     ("GEOMETRY", "Geometria", "Distância até a superfície ou o volume de um objeto (malha, inclusive gerada no GN)",
      "MESH_MONKEY", 13),
+    ("CASCADE", "Cascata por ID", "Um clone depois do outro, na ordem do ID: Início, Espaçamento e Duração em frames",
+     "SORTTIME", 14),
     ("ATTRIBUTE", "Atributo do GN", "Peso por clone vindo de um atributo do GN (qualquer nome)",
      "NODETREE", 12),
 ]
@@ -159,6 +161,16 @@ class NMG_Falloff(PropertyGroup):
     ])
     distance: FloatProperty(name="Distância", default=0.3, min=0.0001, soft_max=5.0, subtype="DISTANCE",
                             update=_changed, description="Largura da borda suave a partir da superfície")
+    cascade_start: FloatProperty(name="Início", default=1.0, step=100, update=_changed,
+                                 description="Frame em que o primeiro clone começa")
+    cascade_spacing: FloatProperty(name="Espaçamento", default=2.0, soft_min=0.0, soft_max=30.0, step=100,
+                                   update=_changed,
+                                   description="Frames entre o início de um clone e o do próximo. Menor que a "
+                                               "Duração = os movimentos se sobrepõem; igual = um de cada vez")
+    cascade_duration: FloatProperty(name="Duração", default=12.0, min=0.01, soft_max=120.0, step=100,
+                                    update=_changed, description="Frames que cada clone leva de 0 a 1")
+    cascade_reverse: BoolProperty(name="Do último ao primeiro", default=False, update=_changed,
+                                  description="Inverte a ordem da cascata (o maior ID começa)")
     attr_name: StringProperty(name="Atributo", default="nmg_weight", update=_changed,
                               description="Nome do atributo do GN (float 0–1; cor usa o brilho, vetor o "
                                           "comprimento). nmg_weight = entrada Peso do node de marcação")
@@ -211,6 +223,13 @@ class NMG_Effector(PropertyGroup):
     noise_scale: FloatProperty(name="Escala do ruído", default=1.0, min=0.001, soft_max=10.0, update=_changed)
     noise_speed: FloatProperty(name="Velocidade", default=0.5, soft_min=0.0, soft_max=5.0, update=_changed)
     target: PointerProperty(type=bpy.types.Object, name="Alvo", update=_changed)
+    inherit_mode: EnumProperty(name="Herdar de", update=_changed, items=[
+        ("OBJECT", "Objeto", "Outro objeto MoGraph (clone i ↔ clone i) ou os vértices de uma malha"),
+        ("CHANNEL", "Canal da fonte", "Instâncias marcadas sem Principal no mesmo Geometry Nodes, "
+                                      "no Canal escolhido. Cada clone vai para o alvo com o mesmo ID"),
+    ])
+    inherit_channel: IntProperty(name="Canal", default=1, min=0, update=_changed,
+                                 description="O Canal do node NMG Marcar MoGraph das instâncias alvo")
     node_group: PointerProperty(type=bpy.types.NodeTree, name="Node group", poll=_poll_gn, update=_changed,
                                 description="Node group de Geometry Nodes: recebe um ponto por clone e devolve os "
                                             "mesmos pontos alterados")

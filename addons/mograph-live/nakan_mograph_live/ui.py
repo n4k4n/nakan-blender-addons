@@ -66,6 +66,12 @@ def attribute_names(owner):
     return sorted(getattr(r.pipeline.clones, "attrs", {}).keys())
 
 
+def _clone_count(owner):
+    ob = owner.id_data if isinstance(getattr(owner, "id_data", None), bpy.types.Object) else None
+    r = runtime.peek(ob) if ob is not None else None
+    return len(r.pipeline.clones) if r is not None and r.pipeline is not None else 0
+
+
 def draw_falloffs(layout, owner, target):
     box = layout.box()
     row = box.row(align=True)
@@ -86,7 +92,7 @@ def draw_falloffs(layout, owner, target):
             r2 = col.row(align=True)
             r2.prop(f, "geo_mode", expand=True)
             col.prop(f, "distance")
-        elif f.shape not in {"INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE"}:
+        elif f.shape not in {"INFINITE", "NOISE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "ATTRIBUTE", "CASCADE"}:
             col.prop(f, "empty", text="")
         if f.shape == "NOISE":
             rr = col.row(align=True)
@@ -94,6 +100,12 @@ def draw_falloffs(layout, owner, target):
             col.prop(f, "noise_seed")
         elif f.shape == "RANDOM":
             col.prop(f, "noise_seed")
+        elif f.shape == "CASCADE":
+            rr = col.row(align=True)
+            rr.prop(f, "cascade_start"); rr.prop(f, "cascade_spacing"); rr.prop(f, "cascade_duration")
+            col.prop(f, "cascade_reverse")
+            last = f.cascade_start + max(_clone_count(owner) - 1, 0) * f.cascade_spacing + f.cascade_duration
+            col.label(text=f"Último clone termina no frame {last:.0f}", icon="TIME")
         elif f.shape == "FORMULA":
             col.prop(f, "formula", text="")
             from .engine import formula as _fm
@@ -112,7 +124,8 @@ def draw_falloffs(layout, owner, target):
             names = attribute_names(owner)
             if names:
                 col.label(text="Disponíveis: " + ", ".join(names[:6]) + ("…" if len(names) > 6 else ""))
-        if f.shape not in {"INFINITE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "TEXTURE", "ATTRIBUTE", "GEOMETRY"}:
+        if f.shape not in {"INFINITE", "RANDOM", "FORMULA", "FREEZE", "DECAY", "TEXTURE", "ATTRIBUTE", "GEOMETRY",
+                           "CASCADE"}:
             rr = col.row(align=True)
             rr.prop(f, "softness"); rr.prop(f, "invert", toggle=True)
         elif not temporal:
@@ -196,13 +209,29 @@ def draw_effector(layout, e):
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
         row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Cor")
     elif e.kind == "INHERIT":
-        c.prop(e, "target", text="Herdar de")
-        if e.target is None:
-            c.label(text="Outro objeto MoGraph ou uma malha (vértices)", icon="INFO")
-        elif e.target.nakan_mograph.is_output:
-            c.label(text="Clone i recebe o clone i do outro (repete se faltar)", icon="LINKED")
-        elif e.target.type == "MESH":
-            c.label(text=f"Clone i vai para o vértice i ({len(e.target.data.vertices)} vértices)", icon="VERTEXSEL")
+        c.row().prop(e, "inherit_mode", expand=True)
+        if e.inherit_mode == "CHANNEL":
+            c.prop(e, "inherit_channel")
+            from . import runtime as _rtm
+            ob_ = active_output(bpy.context)
+            r_ = _rtm.peek(ob_) if ob_ is not None else None
+            chans = sorted((r_.channels or {}).keys()) if r_ is not None else []
+            if not chans:
+                c.label(text="Nenhum canal: no GN, marque alvos com Principal desligado", icon="INFO")
+            elif e.inherit_channel not in chans:
+                c.label(text="Canais na fonte: " + ", ".join(str(x) for x in chans), icon="ERROR")
+            else:
+                n_ = len(r_.channels[e.inherit_channel][0])
+                c.label(text=f"Canal {e.inherit_channel}: {n_} alvos · par pelo ID", icon="LINKED")
+        else:
+            c.prop(e, "target", text="Objeto")
+            if e.target is None:
+                c.label(text="Outro objeto MoGraph ou uma malha (vértices)", icon="INFO")
+            elif e.target.nakan_mograph.is_output:
+                c.label(text="Clone i recebe o clone i do outro (repete se faltar)", icon="LINKED")
+            elif e.target.type == "MESH":
+                c.label(text=f"Clone i vai para o vértice i ({len(e.target.data.vertices)} vértices)",
+                        icon="VERTEXSEL")
         row = c.row(align=True)
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
         row.prop(e, "affect_scale", toggle=True)
@@ -513,6 +542,7 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         row.label(text="Saída para GN", icon="NODETREE")
         row.prop(s, "output_points", text="Só pontos")
         layout.operator("nakan_mograph.add_reader", icon="GEOMETRY_NODES")
+        layout.operator("nakan_mograph.add_tracer", icon="CURVE_BEZCURVE")
         col = layout.column(align=True)
         col.label(text="Ou no seu GN: node NMG Ler Clones (Add → Group)", icon="INFO")
         col.label(text="Atributos: color, clone_index, piece_index, w_<effector>, os do GN")

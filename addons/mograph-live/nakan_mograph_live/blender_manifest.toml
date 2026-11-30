@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_mograph_live"
-version = "0.15.2"
+version = "0.16.0"
 name = "Nakan MoGraph Live"
 tagline = "Fratura e Push Apart ao vivo, estilo MoGraph, com bake no .blend"
 maintainer = "Nakan <alansueji@gmail.com>"
