@@ -239,7 +239,7 @@ class NKPATH_OT_smooth_easing(bpy.types.Operator):
 class NKPATH_OT_match_timing(bpy.types.Operator):
     bl_idname = "nkpath.match_timing"
     bl_label = "Match Pose Timing"
-    bl_description = ("Set the radii so the target passes each point on the frame of your original pose. "
+    bl_description = ("Put every point back on the frame of your original pose, with natural easing (radius 1). "
                       "Works while the curve has the same number of points it was created with")
     bl_options = {"REGISTER", "UNDO"}
 
@@ -255,7 +255,7 @@ class NKPATH_OT_match_timing(bpy.types.Operator):
         data = path.read_curve(c)
         P, HL, HR, _r = data
         kt = [float(x) for x in c.nkpath.key_times.split(",")]
-        r = core.fit_radii(P, HL, HR, kt)
+        r = np.ones(len(kt))
         c.data.splines[0].bezier_points.foreach_set("radius", r)
         c.data.splines[0].bezier_points.foreach_set("tilt", np.zeros(len(r)))
         c.nkpath.frame_start, c.nkpath.frame_end = int(kt[0]), int(kt[-1])

@@ -141,14 +141,48 @@ def timing(P, HL, HR, radii, start, end, offsets=None, ripple=True, base=None):
         return frames, np.repeat(p[None], len(frames), 0), np.full(len(P), float(start)), np.zeros((len(frames), 3))
     D, (pos, W, vidx) = vertex_times(P, HL, HR, radii, start, end, offsets, ripple, base=base)
     frames = np.arange(int(np.floor(D[0] + 1e-6)), int(np.ceil(D[-1] - 1e-6)) + 1)
-    u = np.interp(frames, D, W[vidx])                # frame → "tempo de arco" (radius) no trecho
-    j = np.interp(u, W, np.arange(len(W)))
-    j0 = np.clip(np.floor(j).astype(int), 0, len(pos) - 2)
-    f = (j - j0)[:, None]
-    out = pos[j0] * (1 - f) + pos[j0 + 1] * f
-    tan = pos[j0 + 1] - pos[j0]
-    tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
+    out, tan = _ease_positions(pos, vidx, D, radii, frames)
     return frames, out, D, tan
+
+
+def vertex_speeds(S, D, radii):
+    """Speed the object has when it passes each point. Radius 1 = the natural flowing speed
+    (blend of the two stretches around the point, like an auto keyframe); bigger radius =
+    slower (ease, frames bunch up at the point); smaller = faster."""
+    L = np.diff(S)
+    dt = np.maximum(np.diff(D), 1e-6)
+    K = len(S)
+    u = np.empty(K)
+    u[0] = L[0] / dt[0]
+    u[-1] = L[-1] / dt[-1]
+    if K > 2:
+        u[1:-1] = (L[:-1] + L[1:]) / (dt[:-1] + dt[1:])
+    return u / np.maximum(np.asarray(radii, float), 1e-3)
+
+
+def _ease_positions(pos, vidx, D, radii, frames):
+    """Position at each frame: inside each stretch the distance follows a cubic ease
+    (Hermite in time) whose end speeds are the speeds at its two points."""
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pos, axis=0), axis=1))]
+    S = s[vidx]
+    c = vertex_speeds(S, D, radii)
+    L = np.diff(S)
+    dt = np.maximum(np.diff(D), 1e-6)
+    v = L / dt
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m0 = np.where(v > 1e-12, c[:-1] / v, 1.0)
+        m1 = np.where(v > 1e-12, c[1:] / v, 1.0)
+    m0 = np.clip(m0, 0.0, 3.0); m1 = np.clip(m1, 0.0, 3.0)        # ≤ 3 keeps it moving forward
+    k = np.clip(np.searchsorted(D, frames, side="right") - 1, 0, len(D) - 2)
+    t = np.clip((frames - D[k]) / dt[k], 0.0, 1.0)
+    t2, t3 = t * t, t * t * t
+    frac = (t3 - 2 * t2 + t) * m0[k] + (-2 * t3 + 3 * t2) + (t3 - t2) * m1[k]
+    arc = S[k] + np.clip(frac, 0.0, 1.0) * L[k]
+    out = np.stack([np.interp(arc, s, pos[:, i]) for i in range(3)], axis=1)
+    j = np.clip(np.searchsorted(s, arc) , 1, len(pos) - 1)
+    tan = pos[j] - pos[j - 1]
+    tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
+    return out, tan
 
 
 def fit_radii(P, HL, HR, key_times):

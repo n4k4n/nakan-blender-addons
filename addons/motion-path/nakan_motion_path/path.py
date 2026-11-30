@@ -299,7 +299,7 @@ def keep_frames_after_delete(cob):
     if matched < min(n, len(oP)) - 1 or matched < 2:
         return False              # the points moved too: not an add/delete, leave it alone
     ki = np.nonzero(kept)[0]
-    Wv = core.vertex_w(P, HL, HR, r)
+    Wv = core.vertex_w(P, HL, HR, np.ones(n))     # where each point sits along the path
     # new points between two kept ones: where they fall on that stretch
     for a, b in zip(ki[:-1], ki[1:]):
         for i in range(a + 1, b):
@@ -437,7 +437,7 @@ def on_depsgraph_update(scene, depsgraph):
             sync(cob)
 
 
-def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow=False):
+def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow=False, frames=None):
     scene = context.scene
     name = f"Path {anim.label(ob, bone)}"
     cu = bpy.data.curves.new(name, "CURVE")
@@ -454,6 +454,8 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
     s.frame_start, s.frame_end = int(start), int(end)
     s.key_times = ",".join(str(int(t)) for t in key_times)
     s.bake_tolerance = default_tolerance(P)
+    if frames is not None:
+        set_frames(cob, frames)
     s.linked = linked
     if follow:
         context.view_layer.update()
@@ -528,8 +530,8 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
         P = samples[idx]
         HL, HR = core.smooth_handles(P, smooth)
         key_times = frames[idx].astype(float)
-        radii = core.fit_radii(P, HL, HR, key_times)
-        _f, pos, vf, _t = core.timing(P, HL, HR, radii, start, end)
+        radii = np.ones(len(P))           # radius 1 = the speed flows through every point
+        _f, pos, vf, _t = core.timing(P, HL, HR, radii, start, end, base=key_times)
         err = np.abs(vf - key_times)
         if exact and len(pos) == len(samples):
             dense_pos = core.dense(P, HL, HR, 32)[0]
@@ -552,7 +554,8 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
             break
         j = max(cands, key=lambda j: idx[j + 1] - idx[j])
         idx = sorted(set(idx + [(idx[j] + idx[j + 1]) // 2]))
-    cob = _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow)
+    cob = _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow,
+                             frames=key_times)
     return cob, linked, len(P)
 
 
