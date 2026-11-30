@@ -188,6 +188,95 @@ def sync(cob):
         anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
         _sig[cob.name] = signature(cob)
+        _snapshot(cob)
+    finally:
+        _busy = False
+    return True
+
+
+_snap = {}
+
+
+def _local_points(cob):
+    sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
+    if sp is None:
+        return None
+    bp = sp.bezier_points
+    n = len(bp)
+    out = []
+    for key in ("co", "handle_left", "handle_right"):
+        a = np.empty(n * 3); bp.foreach_get(key, a); out.append(a.reshape(-1, 3))
+    r = np.empty(n); bp.foreach_get("radius", r)
+    return sp, out[0], out[1], out[2], r
+
+
+def _snapshot(cob):
+    """Remember where each point is and its frame (without time shifts)."""
+    d = _local_points(cob)
+    if d is None or len(d[1]) < 2:
+        _snap.pop(cob.name, None)
+        return
+    _sp, P, HL, HR, r = d
+    s = cob.nkpath
+    base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
+    _snap[cob.name] = (P.copy(), np.asarray(base, float).copy())
+
+
+def keep_frames_after_delete(cob):
+    """Adding or deleting points must not move the others in time: the points that were
+    already there keep their frames (the radii are refit), a new point lands where it
+    naturally falls. Deleting an end point moves the start or end of the animation to the
+    frame of the new end point."""
+    old = _snap.get(cob.name)
+    d = _local_points(cob)
+    if old is None or d is None:
+        return False
+    sp, P, HL, HR, r = d
+    oP, obase = old
+    n = len(P)
+    if n == len(oP) or n < 2:
+        return False
+    # match points that did not move, in order; the rest are new (or were deleted)
+    s = cob.nkpath
+    now, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
+    target = np.asarray(now, float).copy()
+    j, matched = 0, 0
+    kept = np.zeros(n, bool)
+    for i in range(n):
+        k = j
+        while k < len(oP) and np.linalg.norm(oP[k] - P[i]) > 1e-5:
+            k += 1
+        if k < len(oP):
+            target[i] = obase[k]; j = k + 1; matched += 1; kept[i] = True
+    if matched < min(n, len(oP)) - 1 or matched < 2:
+        return False              # the points moved too: not an add/delete, leave it alone
+    # points added past the ends (extrude): the animation grows at the speed of the end stretch
+    L = core.segment_lengths(P, HL, HR)
+    ki = np.nonzero(kept)[0]
+    a, b = ki[-2], ki[-1]
+    v_end = L[a:b].sum() / max(target[b] - target[a], 1e-6)
+    for i in range(b + 1, n):
+        target[i] = target[i - 1] + max(L[i - 1] / max(v_end, 1e-9), 1.0)
+    a, b = ki[0], ki[1]
+    v_start = L[a:b].sum() / max(target[b] - target[a], 1e-6)
+    for i in range(a - 1, -1, -1):
+        target[i] = target[i + 1] - max(L[i] / max(v_start, 1e-9), 1.0)
+    # new points between two kept ones: same relative spot, inside their (kept) frames
+    for i in range(1, n - 1):
+        lo, hi = target[i - 1], target[i + 1]
+        if not lo < target[i] < hi:
+            target[i] = 0.5 * (lo + hi)
+    if (np.diff(target) <= 0).any():
+        return False
+    global _busy
+    _busy = True
+    try:
+        start, end = int(round(target[0])), int(round(target[-1]))
+        if (start, end) != (s.frame_start, s.frame_end) and end > start:
+            s.frame_start, s.frame_end = start, end
+        target = target.copy(); target[0], target[-1] = s.frame_start, s.frame_end
+        sp.bezier_points.foreach_set("radius", core.fit_radii(P, HL, HR, target))
+        cob.data.update_tag()
     finally:
         _busy = False
     return True
@@ -262,6 +351,8 @@ def track_edit_mode():
         return
     if editing and not _edit["on"]:
         _edit.update(on=True, prev=ts.use_proportional_connected, name=ob.name)
+        if ob.name not in _snap:
+            _snapshot(ob)
         if ts.use_proportional_connected != ob.nkpath.along_path:
             ts.use_proportional_connected = ob.nkpath.along_path
     elif not editing and _edit["on"]:
@@ -293,6 +384,7 @@ def on_depsgraph_update(scene, depsgraph):
             # a curve that only moved with its parent (playback, posing the parent) is skipped
             if _sig.get(cob.name) == signature(cob):
                 continue
+            keep_frames_after_delete(cob)
             sync(cob)
 
 

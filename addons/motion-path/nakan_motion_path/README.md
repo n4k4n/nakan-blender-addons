@@ -14,7 +14,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 - **Proportional editing.** Press O and both Alt+S (easing) and Ctrl+T (time) also affect the neighbor points, with Blender's falloff types and the mouse wheel for size. On motion paths it works **Along the Path** by default: the influence follows the order of the points instead of the nearest points in space, which matters on spirals and loops. Turn it off per path in Timing or Time Shift. Other curves and meshes keep Blender's normal behaviour.
 - **Start from nothing.** An object without animation gets a starter curve from where it is, lasting the scene range. Shape it and it moves.
 - **Start from your own curve.** Draw any curve (Bezier, NURBS or Poly), press **Make Motion Path**, and bind an object or bone to it.
-- **Keeps your timing.** When the path is created, the radii are set so the object passes each point on the frame of your original pose. Adding or deleting points doesn't change the timing of the rest.
+- **Keeps your timing.** When the path is created, the radii are set so the object passes each point on the frame of your original pose. Adding or deleting points doesn't change the timing of the rest: the other points stay on their frames. Deleting an end point moves the start or end of the animation to the new end point, and extruding past the end makes the animation longer at the same speed.
 - **Works with parents.** When the object or bone has a parent that also moves, the curve is parented to that parent and holds the movement relative to it. Both move together, and you keep editing the curve as usual. Prefer a reference of where it goes in the world? **Trace World Movement** makes a curve that doesn't drive anything.
 - **Smart bake.** When you're done, Bake Animation swaps the one-key-per-frame animation for the fewest Bezier keys and handles that follow the path. **Tolerance** sets how close they stay to it, and **Merge Frames** puts the X, Y and Z keys that are close together on the same frame, so the Graph Editor stays easy to edit. Where the movement has a sharp turn, the handles are broken.
 - **Frame dots.** A dot per frame along the curve, the current frame highlighted, and the frame number at each point.
@@ -29,7 +29,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 5. Select the new curve and press Tab. Move points and handles: the animation updates.
 6. Select a point and press **Alt+S** to scale its radius. Bigger = slower around that point.
 7. Press **Ctrl+T** on a point to shift it in time: drag left or right, or type a number (Ctrl+T, 10, Enter = 10 frames later). Press **O** for proportional editing and use the mouse wheel for its size.
-8. Add points with Subdivide or Extrude: the rest of the timing stays the same.
+8. Add points with Subdivide or Extrude, or delete them: the other points stay on their frames.
 9. In **Timing**, use **Even Speed** for constant speed and **Match Pose Timing** to go back to your pose frames. **Clear Time Shifts** (in **Time Shift**) clears Ctrl+T, and **Restore Keys** puts your original keys back.
 10. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. Tweak both in the operator panel at the bottom left to see the key count change. The curve stays as a reference; **Link to Target** makes it drive the animation again.
 

@@ -15,6 +15,8 @@ from . import anim, core, path, overlay, retime
 
 
 def _resync(self, context):
+    if path._busy:
+        return
     ob = self.id_data
     if isinstance(ob, bpy.types.Object) and self.is_path and self.linked and self.live:
         path.sync(ob)
