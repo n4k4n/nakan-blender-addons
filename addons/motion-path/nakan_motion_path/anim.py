@@ -242,3 +242,64 @@ def restore_location(ob, bone, backup):
             a = np.empty(n, np.int32); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
         d.update()
     return True
+
+
+def write_baked(ob, bone, f0, fits, values, clear):
+    """Replace the location keys inside `clear` with Bezier keys from core.smart_bake.
+    fits[c] = (key indices, left slopes, right slopes); values[:, c] = value per frame
+    (index 0 = frame f0). Returns the key count per channel."""
+    fcs = location_fcurves(ob, bone, create=True)
+    counts = []
+    for c, fc in enumerate(fcs):
+        keys, sl, sr = fits[c]
+        v = values[:, c]
+        kp = fc.keyframe_points
+        n = len(kp)
+        old = []
+        if n:
+            co = np.empty(n * 2); kp.foreach_get("co", co); co = co.reshape(-1, 2)
+            hl = np.empty(n * 2); kp.foreach_get("handle_left", hl); hl = hl.reshape(-1, 2)
+            hr = np.empty(n * 2); kp.foreach_get("handle_right", hr); hr = hr.reshape(-1, 2)
+            it = np.empty(n, np.int32); kp.foreach_get("interpolation", it)
+            lt = np.empty(n, np.int32); kp.foreach_get("handle_left_type", lt)
+            rt = np.empty(n, np.int32); kp.foreach_get("handle_right_type", rt)
+            keep = (co[:, 0] < clear[0] - 0.5) | (co[:, 0] > clear[1] + 0.5)
+            old = [(co[i], hl[i], hr[i], it[i], lt[i], rt[i]) for i in np.nonzero(keep)[0]]
+        kp.clear()
+        rows = list(old)
+        new = []
+        for j, k in enumerate(keys):
+            gp = (keys[j] - keys[j - 1]) if j > 0 else (keys[1] - keys[0] if len(keys) > 1 else 1)
+            gn = (keys[j + 1] - keys[j]) if j < len(keys) - 1 else gp
+            f = f0 + k
+            new.append((np.array([f, v[k]]),
+                        np.array([f - gp / 3.0, v[k] - sl[j] * gp / 3.0]),
+                        np.array([f + gn / 3.0, v[k] + sr[j] * gn / 3.0]),
+                        abs(sl[j] - sr[j]) > 1e-9))
+        kp.add(len(rows) + len(new))
+        allk = [(r[0][0], "old", r) for r in rows] + [(nk[0][0], "new", nk) for nk in new]
+        allk.sort(key=lambda x: x[0])
+        for i, (_f, kind, r) in enumerate(allk):
+            p = kp[i]
+            if kind == "old":
+                p.handle_left_type = "FREE"; p.handle_right_type = "FREE"
+                p.co, p.handle_left, p.handle_right = r[0], r[1], r[2]
+            else:
+                p.interpolation = "BEZIER"
+                p.handle_left_type = "FREE"; p.handle_right_type = "FREE"
+                p.co, p.handle_left, p.handle_right = r[0], r[1], r[2]
+                t = "FREE" if r[3] else "ALIGNED"
+                p.handle_left_type = t; p.handle_right_type = t
+                p.handle_left, p.handle_right = r[1], r[2]
+        if old:
+            # keys outside the range keep their interpolation and handle types
+            idx = [i for i, (_f, kind, _r) in enumerate(allk) if kind == "old"]
+            it = np.empty(len(kp), np.int32); kp.foreach_get("interpolation", it)
+            lt = np.empty(len(kp), np.int32); kp.foreach_get("handle_left_type", lt)
+            rt = np.empty(len(kp), np.int32); kp.foreach_get("handle_right_type", rt)
+            for i, (_f, _kind, r) in zip(idx, [x for x in allk if x[1] == "old"]):
+                it[i], lt[i], rt[i] = r[3], r[4], r[5]
+            kp.foreach_set("interpolation", it); kp.foreach_set("handle_left_type", lt); kp.foreach_set("handle_right_type", rt)
+        fc.update()
+        counts.append(len(new))
+    return counts

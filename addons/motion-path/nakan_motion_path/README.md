@@ -15,6 +15,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 - **Start from your own curve.** Draw any curve (Bezier, NURBS or Poly), press **Make Motion Path**, and bind an object or bone to it.
 - **Keeps your timing.** When the path is created, the radii are set so the object passes each point on the frame of your original pose. Adding or deleting points doesn't change the timing of the rest.
 - **Works with parents.** When the object or bone has a parent that also moves, the curve is parented to that parent and holds the movement relative to it. Both move together, and you keep editing the curve as usual. Prefer a reference of where it goes in the world? **Trace World Movement** makes a curve that doesn't drive anything.
+- **Smart bake.** When you're done, Bake Animation swaps the one-key-per-frame animation for the fewest Bezier keys and handles that follow the path. **Tolerance** sets how close they stay to it, and **Merge Frames** puts the X, Y and Z keys that are close together on the same frame, so the Graph Editor stays easy to edit. Where the movement has a sharp turn, the handles are broken.
 - **Frame dots.** A dot per frame along the curve, the current frame highlighted, and the frame number at each point.
 - **Safe.** Your rough keys are kept in a backup action, and **Restore Rough Animation** puts them back. The result is plain keyframes, so render farms don't need the add-on.
 
@@ -28,6 +29,8 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 6. Press **Ctrl+T** on a point to shift it in time: drag left or right, or type a number (Ctrl+T, 10, Enter = 10 frames later). Press **O** for proportional editing and use the mouse wheel for its size.
 7. Add points with Subdivide or Extrude: the rest of the timing stays the same.
 8. In **Timing**, use **Even Speed** for constant speed and **Match Pose Timing** to go back to your pose frames. **Clear Time Shifts** (in **Time Shift**) clears Ctrl+T, and **Restore Keys** puts your original keys back.
+
+9. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. Tweak both in the operator panel at the bottom left to see the key count change. The curve stays as a reference; **Link to Target** makes it drive the animation again.
 
 ### Starting from a curve you drew
 

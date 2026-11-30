@@ -379,3 +379,31 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
         idx = sorted(set(idx + [(idx[j] + idx[j + 1]) // 2]))
     cob = _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow)
     return cob, linked, len(P)
+
+
+def bake(cob, tol, merge):
+    """Smart bake: the fewest Bezier keys that stay within `tol` of the path's animation.
+    The curve stops driving (it stays as a reference). Returns key counts per channel."""
+    s = cob.nkpath
+    res = evaluate(cob)
+    if res is None:
+        return None
+    frames, pos, _vf, _t = res
+    f0 = int(round(frames[0]))
+    full = np.arange(f0, int(round(frames[-1])) + 1)
+    # one value per whole frame (the path gives one per frame already)
+    pos = np.array([np.interp(full, frames, pos[:, i]) for i in range(3)]).T
+    vals = anim.world_to_local(s.target, s.bone, pos)
+    # tolerance is a distance: split it over the three channels
+    fits = core.smart_bake(vals, tol / np.sqrt(3.0), merge)
+    lo, hi = int(full[0]), int(full[-1])
+    if s.written_end > s.written_start:
+        lo, hi = min(lo, s.written_start), max(hi, s.written_end)
+    global _busy
+    _busy = True
+    try:
+        counts = anim.write_baked(s.target, s.bone, f0, fits, vals, (lo, hi))
+        s.linked = False
+    finally:
+        _busy = False
+    return counts

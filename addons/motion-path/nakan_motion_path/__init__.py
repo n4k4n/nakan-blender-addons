@@ -51,6 +51,12 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
         ("WORLD", "World", "The curve is in world space"),
         ("PARENT", "Parent", "The curve hangs from the target's parent and moves with it"),
     ])
+    bake_tolerance: FloatProperty(name="Tolerance", default=0.002, min=0.00001, soft_max=0.1, precision=4,
+                                  subtype="DISTANCE",
+                                  description="How far the baked animation may drift from the path. Bigger = fewer keys")
+    bake_merge: IntProperty(name="Merge Frames", default=4, min=0, soft_max=24,
+                            description=("Keys of X, Y and Z closer than this many frames are put on the same frame, "
+                                         "so they line up in the Graph Editor. 0 = each channel on its own"))
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
@@ -321,6 +327,44 @@ class NKPATH_OT_relink(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class NKPATH_OT_bake(bpy.types.Operator):
+    bl_idname = "nkpath.bake"
+    bl_label = "Bake Animation"
+    bl_description = ("Replace the one-key-per-frame animation with the fewest Bezier keys that follow the path. "
+                      "The curve stops driving and stays as a reference")
+    bl_options = {"REGISTER", "UNDO"}
+
+    tolerance: FloatProperty(name="Tolerance", default=0.002, min=0.00001, soft_max=0.1, precision=4, subtype="DISTANCE",
+                             description="How far the baked animation may drift from the path. Bigger = fewer keys")
+    merge: IntProperty(name="Merge Frames", default=4, min=0, soft_max=24,
+                       description="Keys of X, Y and Z closer than this many frames share one frame. 0 = each channel on its own")
+
+    @classmethod
+    def poll(cls, context):
+        c = _active_path(context)
+        return c is not None and path.can_drive(c)
+
+    def invoke(self, context, event):
+        s = _active_path(context).nkpath
+        self.tolerance, self.merge = s.bake_tolerance, s.bake_merge
+        return self.execute(context)
+
+    def execute(self, context):
+        c = _active_path(context)
+        s = c.nkpath
+        s.bake_tolerance, s.bake_merge = self.tolerance, self.merge
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        n_frames = max(1, s.written_end - s.written_start + 1)
+        counts = path.bake(c, self.tolerance, self.merge)
+        if counts is None:
+            self.report({"WARNING"}, "Nothing to bake.")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Baked: X {counts[0]}, Y {counts[1]}, Z {counts[2]} keys (was {n_frames} per channel). "
+                              "The curve is now a reference.")
+        return {"FINISHED"}
+
+
 class NKPATH_OT_select_target(bpy.types.Operator):
     bl_idname = "nkpath.select_target"
     bl_label = "Select Target"
@@ -496,6 +540,25 @@ class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
         layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
 
 
+class NKPATH_PT_bake(_PathSub, bpy.types.Panel):
+    bl_label = "Bake"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        c = _active_path(context)
+        s = c.nkpath
+        _wrap(layout, context, "When you're done: the fewest keys and handles that follow the path.", "KEYFRAME_HLT")
+        col = layout.column(align=True)
+        col.prop(s, "bake_tolerance")
+        col.prop(s, "bake_merge")
+        row = layout.row()
+        row.scale_y = 1.2
+        row.operator("nkpath.bake", icon="ACTION")
+        if not path.can_drive(c):
+            _wrap(layout, context, "Link the curve to bake it again.")
+
+
 class NKPATH_PT_options(_PathSub, bpy.types.Panel):
     bl_label = "Options"
     bl_options = {"DEFAULT_CLOSED"}
@@ -523,8 +586,8 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
 
 
 classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
-           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_select_target,
-           NKPATH_PT_main, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_options, NKPATH_PT_shortcuts)
+           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_bake, NKPATH_OT_select_target,
+           NKPATH_PT_main, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_bake, NKPATH_PT_options, NKPATH_PT_shortcuts)
 
 
 def register():

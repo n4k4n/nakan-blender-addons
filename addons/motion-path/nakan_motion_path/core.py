@@ -243,3 +243,182 @@ def retime_shift(weights, delta, ripple):
     if ripple:
         w = np.maximum.accumulate(w)
     return delta * w
+
+
+# ------------------------------------------------------------------ smart bake
+# One value per frame (index i = frame start + i) becomes a few Bezier keys per channel.
+# Between two keys the F-Curve segment is a cubic Hermite (handles at 1/3 of the gap),
+# so a key is (frame, value, left slope, right slope) in value per frame.
+
+def corner_flags(v, rel=6.0):
+    """Frames where the speed jumps (handles must be broken there)."""
+    v = np.asarray(v, float)
+    n = len(v)
+    out = np.zeros(n, bool)
+    if n < 4:
+        return out
+    d2 = np.abs(np.diff(v, 2))                 # d2[i-1] belongs to frame i
+    scale = np.max(np.abs(np.diff(v))) + 1e-12
+    for i in range(1, n - 1):
+        here = d2[i - 1]
+        lo, hi = max(0, i - 5), min(len(d2), i + 4)
+        nb = [d2[j] for j in range(lo, hi) if abs(j - (i - 1)) > 1]
+        if not nb:
+            continue
+        if here > 1e-3 * scale and here > rel * max(float(np.median(nb)), 1e-12) \
+                and here >= max(d2[max(0, i - 2)], d2[min(len(d2) - 1, i)]):
+            out[i] = True
+    return out
+
+
+def _hermite_basis(u):
+    u2, u3 = u * u, u * u * u
+    return 2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u, -2 * u3 + 3 * u2, u3 - u2
+
+
+def fit_slopes(v, keys, corners):
+    """Least-squares slopes for fixed keys. Smooth keys share one slope (aligned handles),
+    corner keys get a left and a right slope. Returns (left, right) per key."""
+    v = np.asarray(v, float)
+    keys = list(keys)
+    m = len(keys)
+    col_l, col_r, nc = [], [], 0
+    for j, k in enumerate(keys):
+        if corners[k] and 0 < j < m - 1:
+            col_l.append(nc); col_r.append(nc + 1); nc += 2
+        else:
+            col_l.append(nc); col_r.append(nc); nc += 1
+    rows, rhs = [], []
+    for j in range(m - 1):
+        a, b = keys[j], keys[j + 1]
+        h = b - a
+        for i in range(a + 1, b):
+            h00, h10, h01, h11 = _hermite_basis((i - a) / h)
+            row = np.zeros(nc)
+            row[col_r[j]] += h10 * h
+            row[col_l[j + 1]] += h11 * h
+            rows.append(row)
+            rhs.append(v[i] - h00 * v[a] - h01 * v[b])
+    # weak pull toward the slope seen in the samples (keeps short gaps well behaved)
+    lam = 1e-2
+    for j, k in enumerate(keys):
+        dl = v[k] - v[k - 1] if k > 0 else v[min(k + 1, len(v) - 1)] - v[k]
+        dr = v[k + 1] - v[k] if k < len(v) - 1 else dl
+        for c, d in ((col_l[j], dl), (col_r[j], dr)):
+            row = np.zeros(nc); row[c] = lam
+            rows.append(row); rhs.append(lam * d)
+    x = np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=None)[0]
+    return x[col_l], x[col_r]
+
+
+def eval_keys(v, keys, sl, sr):
+    """Values per frame from the keys (what the baked F-Curve gives)."""
+    v = np.asarray(v, float)
+    out = np.empty_like(v)
+    keys = list(keys)
+    out[:keys[0] + 1] = v[keys[0]]
+    for j in range(len(keys) - 1):
+        a, b = keys[j], keys[j + 1]
+        h = b - a
+        u = (np.arange(a, b + 1) - a) / h
+        h00, h10, h01, h11 = _hermite_basis(u)
+        out[a:b + 1] = h00 * v[a] + h10 * h * sr[j] + h01 * v[b] + h11 * h * sl[j + 1]
+    out[keys[-1]:] = v[keys[-1]]
+    return out
+
+
+def _cluster(frames_by_channel, merge, fixed):
+    """Keys of different channels closer than `merge` frames share one frame."""
+    items = sorted((f, c) for c, fs in enumerate(frames_by_channel) for f in fs)
+    out = [set() for _ in frames_by_channel]
+    i = 0
+    while i < len(items):
+        j = i
+        while j + 1 < len(items) and items[j + 1][0] - items[i][0] <= merge:
+            j += 1
+        group = items[i:j + 1]
+        fr = [f for f, _ in group]
+        pinned = [f for f in fr if f in fixed]
+        rep = pinned[0] if pinned else int(round(float(np.mean(fr))))
+        for _f, c in group:
+            out[c].add(rep)
+        i = j + 1
+    return [sorted(s) for s in out]
+
+
+def smart_bake(V, tol, merge=0, max_iter=400):
+    """V: (N, C) values per frame. Returns per channel (keys, left slopes, right slopes)
+    with the fewest keys that keep every frame within `tol`. Keys of different channels
+    closer than `merge` frames are put on the same frame."""
+    V = np.asarray(V, float)
+    N, C = V.shape
+    if N < 2:
+        return [([0], np.zeros(1), np.zeros(1)) for _ in range(C)]
+    corners = [corner_flags(V[:, c]) for c in range(C)]
+    fixed = {0, N - 1}
+
+    def refine(c, keys, snap_to=(), do_prune=True):
+        v = V[:, c]
+        keys = sorted(set(keys))
+        for _ in range(max_iter):
+            sl, sr = fit_slopes(v, keys, corners[c])
+            err = np.abs(eval_keys(v, keys, sl, sr) - v)
+            i = int(np.argmax(err))
+            if err[i] <= tol:
+                return prune(c, keys) if do_prune else (keys, sl, sr)
+            pick = i
+            near = [f for f in snap_to if abs(f - i) <= merge and f not in keys]
+            if near:
+                pick = min(near, key=lambda f: abs(f - i))
+            if pick in keys:
+                pick = i
+            if pick in keys:      # can't improve any more
+                return keys, sl, sr
+            keys = sorted(set(keys) | {pick})
+        sl, sr = fit_slopes(v, keys, corners[c])
+        return keys, sl, sr
+
+    def prune(c, keys):
+        """Drop every key the curve can do without (greedy adds a few extra)."""
+        v = V[:, c]
+        keep_always = fixed | set(np.nonzero(corners[c])[0].tolist())
+        changed = True
+        while changed:
+            changed = False
+            sl, sr = fit_slopes(v, keys, corners[c])
+            err_now = np.abs(eval_keys(v, keys, sl, sr) - v)
+            # try the keys whose neighbourhood has the most slack first
+            order = sorted((k for k in keys if k not in keep_always),
+                           key=lambda k: err_now[max(0, k - 3):k + 4].max())
+            for k in order:
+                trial = [x for x in keys if x != k]
+                a, b = fit_slopes(v, trial, corners[c])
+                if np.abs(eval_keys(v, trial, a, b) - v).max() <= tol:
+                    keys = trial
+                    changed = True
+                    break
+        sl, sr = fit_slopes(v, keys, corners[c])
+        return keys, sl, sr
+
+    # 1) each channel alone (corners always get a key)
+    first = []
+    for c in range(C):
+        start = sorted(fixed | set(np.nonzero(corners[c])[0].tolist()))
+        first.append(refine(c, start)[0])
+    if merge <= 0:
+        return [refine(c, first[c]) for c in range(C)]
+    # 2) put close keys of different channels on one frame, 3) refit, snapping new keys
+    #    to frames other channels already use
+    corner_frames = set(f for c in range(C) for f in np.nonzero(corners[c])[0].tolist())
+    merged = _cluster(first, merge, fixed | corner_frames)
+    for it in range(6):
+        last = it == 5
+        result = []
+        for c in range(C):
+            others = sorted(set(f for d in range(C) if d != c for f in merged[d]))
+            result.append(refine(c, merged[c], others, do_prune=not last))
+        new = _cluster([r[0] for r in result], merge, fixed | corner_frames)
+        if new == [r[0] for r in result]:
+            return result
+        merged = new
+    return result
