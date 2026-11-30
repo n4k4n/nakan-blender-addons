@@ -537,53 +537,77 @@ def vertex_w(P, HL, HR, radii):
     return W[vidx]
 
 
-def smooth_easing(P, HL, HR, frames, radii, strength=0.5, movable=None):
-    """Radii for fixed point frames: the speed flows across the points (no jump when the
-    object passes a point) while the radii change gently from point to point, instead of
-    alternating. strength 0 = only continuity, 1 = radii as even as possible.
-    movable: only these radii change (the rest are kept)."""
+def frame_speeds(P, HL, HR, frames, radii, offsets=None):
+    """Distance travelled per frame with these radii and point frames."""
+    fr = np.asarray(frames, float)
+    res = timing(P, HL, HR, radii, fr[0], fr[-1], offsets, False, base=fr)
+    return np.linalg.norm(np.diff(res[1], axis=0), axis=1)
+
+
+def easing_roughness(P, HL, HR, frames, radii, offsets=None):
+    """How jerky the movement is: mean squared change of speed from frame to frame,
+    relative to the average speed (0 = perfectly smooth)."""
+    v = frame_speeds(P, HL, HR, frames, radii, offsets)
+    if len(v) < 3 or v.mean() <= 0:
+        return 0.0
+    return float(np.mean(np.diff(v) ** 2) / v.mean() ** 2)
+
+
+def smooth_easing(P, HL, HR, frames, radii, strength=0.3, movable=None, offsets=None, iterations=25):
+    """Radii that make the speed change as little as possible from frame to frame, with
+    every point kept on its frame. strength: how much the radii are also kept even from
+    point to point (0 = only the smoothest speed). movable: only these radii change.
+    Never returns something rougher than the current radii or all radii at 1."""
     P = np.asarray(P, float)
     K = len(P)
-    frames = np.asarray(frames, float)
     radii = np.asarray(radii, float)
     if K < 3:
         return radii.copy()
-    L = segment_lengths(P, HL, HR)
-    dt = np.diff(frames)
-    if (dt <= 0).any() or L.sum() <= 0:
-        return radii.copy()
     mov = np.ones(K, bool) if movable is None else np.asarray(movable, bool)
-    lam = 0.05 + 2.0 * float(np.clip(strength, 0.0, 1.0))
-    # unknowns: the K radii and the overall speed c. Speed in stretch k is
-    # (L_k (r_k + r_k+1) / 2) / dt_k ; equal speeds on both sides of every point.
-    rows, rhs = [], []
-    c0 = L.sum() / dt.sum()
-    for k in range(K - 1):
-        row = np.zeros(K + 1)
-        row[k] += L[k] / (2 * dt[k] * c0)
-        row[k + 1] += L[k] / (2 * dt[k] * c0)
-        row[K] = -1.0
-        rows.append(row); rhs.append(0.0)
-    for k in range(K - 1):                       # gentle change from point to point
-        row = np.zeros(K + 1); row[k] = lam; row[k + 1] = -lam
-        rows.append(row); rhs.append(0.0)
-    row = np.zeros(K + 1); row[:K] = 1.0 / K; rows.append(row * 10); rhs.append(10.0)   # mean radius 1
-    A = np.array(rows); b = np.array(rhs)
-    fixed = ~np.r_[mov, True]
-    x = np.r_[radii, 1.0]
-    lo = 0.05
-    for _ in range(K):
-        free = ~fixed
-        sol = np.linalg.lstsq(A[:, free], b - A[:, fixed] @ x[fixed], rcond=None)[0]
-        x[free] = sol
-        bad = (x[:K] < lo) & free[:K]
-        if not bad.any():
+    idx = np.nonzero(mov)[0]
+    lam = 2.0 * float(np.clip(strength, 0.0, 1.0)) ** 2     # 0.3 → 0.18: radii stay ~0.1–3
+    lo, hi = np.log(0.05), np.log(50.0)
+
+    def residual(x):
+        r = radii.copy(); r[idx] = np.exp(x)
+        v = frame_speeds(P, HL, HR, frames, r, offsets)
+        m = max(v.mean(), 1e-12)
+        lr = np.log(r)
+        return np.r_[np.diff(v) / m, np.sqrt(lam) * np.diff(lr)]
+
+    def cost(r):
+        x = np.log(np.clip(r[idx], 0.05, 50.0))
+        return float(np.sum(residual(x) ** 2))
+
+    # start from the better of: what you have, and all radii at 1
+    start = [radii.copy(), np.where(mov, 1.0, radii)]
+    best = min(start, key=cost)
+    x = np.log(np.clip(best[idx], 0.05, 50.0))
+    f = residual(x)
+    mu = 1e-2
+    eps = 1e-3
+    for _ in range(iterations):
+        J = np.empty((len(f), len(x)))
+        for j in range(len(x)):
+            xp = x.copy(); xp[j] += eps
+            J[:, j] = (residual(xp) - f) / eps
+        g = J.T @ f
+        H = J.T @ J
+        improved = False
+        for _try in range(6):
+            step = np.linalg.solve(H + mu * np.diag(np.diag(H) + 1e-9), -g)
+            xn = np.clip(x + step, lo, hi)
+            fn = residual(xn)
+            if fn @ fn < f @ f:
+                x, f = xn, fn
+                mu = max(mu / 3, 1e-6)
+                improved = True
+                break
+            mu *= 4
+        if not improved or np.abs(step).max() < 1e-4:
             break
-        x[:K][bad] = lo; fixed[:K] |= bad
-    out = np.clip(x[:K], lo, 50.0)
-    if movable is None:
-        return out
-    return np.where(mov, out, radii)
+    out = radii.copy(); out[idx] = np.exp(x)
+    return min([out] + start, key=cost)
 
 
 def speed_jumps(P, HL, HR, frames, radii):

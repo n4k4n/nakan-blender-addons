@@ -202,8 +202,8 @@ class NKPATH_OT_smooth_easing(bpy.types.Operator):
                       "change gently. Every point keeps its frame. In Edit Mode with points selected, only those")
     bl_options = {"REGISTER", "UNDO"}
 
-    strength: FloatProperty(name="Evenness", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
-                            description="0 = only no speed jumps at the points, 1 = radii as even as possible")
+    strength: FloatProperty(name="Even Radii", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
+                            description="0 = the smoothest speed only; higher also keeps the radii similar from point to point (easier to tweak by hand)")
 
     @classmethod
     def poll(cls, context):
@@ -223,13 +223,16 @@ class NKPATH_OT_smooth_easing(bpy.types.Operator):
         r = np.empty(n); bp.foreach_get("radius", r)
         sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
         movable = sel if (context.mode == "EDIT_CURVE" and sel.any()) else None
-        before = core.speed_jumps(P, HL, HR, frames, r).max()
-        r2 = core.smooth_easing(P, HL, HR, frames, r, self.strength, movable)
+        t = np.empty(n); bp.foreach_get("tilt", t)
+        off = path.time_offsets(c, t)
+        before = core.easing_roughness(P, HL, HR, frames, r, off)
+        r2 = core.smooth_easing(P, HL, HR, frames, r, self.strength, movable, off)
         bp.foreach_set("radius", r2)
         c.data.update_tag()
         path.sync(c)
-        after = core.speed_jumps(P, HL, HR, frames, r2).max()
-        self.report({"INFO"}, f"Easing smoothed: biggest speed jump at a point {before:.1f}× → {after:.1f}×. Frames kept.")
+        after = core.easing_roughness(P, HL, HR, frames, r2, off)
+        pct = 100.0 * (1 - after / before) if before > 0 else 0.0
+        self.report({"INFO"}, f"Easing smoothed: {pct:.0f}% less speed change frame to frame. Frames kept.")
         return {"FINISHED"}
 
 
