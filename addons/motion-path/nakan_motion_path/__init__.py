@@ -540,6 +540,17 @@ def _path_header(layout, c):
     row.prop(c.nkpath, "pinned", text="Always Show", toggle=True, icon="PINNED" if c.nkpath.pinned else "UNPINNED")
 
 
+def _draw_follow(layout, s):
+    """Follow Curve toggle, with Forward/Up when it is on."""
+    col = layout.column(align=True)
+    col.prop(s, "follow_curve", text="Rotate Along Path", toggle=True, icon="ORIENTATION_GIMBAL")
+    if s.follow_curve:
+        col.prop(s, "forward_axis", text="Forward")
+        col.prop(s, "up_axis", text="Up")
+        if s.forward_axis.strip("-") == s.up_axis.strip("-"):
+            col.label(text="Forward and Up are the same axis", icon="ERROR")
+
+
 def _edit_path_target(context):
     """(path, going_in): from the object/bone into its path's Edit Mode, or back out."""
     c = _active_path(context)
@@ -651,6 +662,7 @@ class NKPATH_PT_main(bpy.types.Panel):
             box.label(text=c.name, icon="CURVE_BEZCURVE")
             draw_progress(box, context, c)
             _path_header(box, c)
+            _draw_follow(box, c.nkpath)
             row = layout.row()
             row.scale_y = 1.2
             row.operator("nkpath.edit_path", text="Edit Path  (Alt+Tab)", icon="EDITMODE_HLT")
