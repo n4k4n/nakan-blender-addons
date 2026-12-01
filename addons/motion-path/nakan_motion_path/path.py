@@ -184,11 +184,115 @@ def evaluate(cob):
     return frames, pos, D, tan
 
 
-def follow_matrices(cob, tangents):
+def follow_matrices(cob, tangents, D=None):
     """Per frame, the turn Follow Curve gives (forward along the path, up toward the curve's Z)."""
     s = cob.nkpath
     up = np.array(cob.matrix_world)[:3, 2]
-    return anim.follow_matrices(s.target, s.bone, tangents, up, s.forward_axis, s.up_axis)
+    return anim.follow_matrices(s.target, s.bone, tangents, up, s.forward_axis, s.up_axis, D)
+
+
+# ------------------------------------------------------------------ which space the curve is in
+# Local (space PARENT): the curve hangs from the target's parent, so one drive matrix (this
+# frame's) maps the curve to the location channels on every frame.
+# World (space WORLD) with a moving parent: the curve stays put in the world, so each frame
+# needs that frame's drive matrix (sampled once and kept until the parent's keys change).
+# Freeze Parent: a local curve held still for editing; the drive matrix of the moment it was
+# frozen stands in for the parent.
+DREF_KEY = "nkpath_dref"
+_dcache = {}             # path name → (key, frames, (F,4,4))
+_resample_pending = set()
+
+
+def world_with_parent(cob):
+    s = cob.nkpath
+    return s.space == "WORLD" and s.target is not None and anim.has_parent(s.target, s.bone)
+
+
+def frozen_matrix(cob):
+    v = cob.get(DREF_KEY)
+    if not cob.nkpath.freeze_parent or v is None or len(v) != 16:
+        return None
+    return np.array(list(v), float).reshape(4, 4)
+
+
+def drive_for(cob, frames=None):
+    """The matrix that turns the target's location values into the world as the curve sees
+    it: (4,4), or (F,4,4) for a world-space curve whose target has a moving parent."""
+    s = cob.nkpath
+    D = frozen_matrix(cob)
+    if D is not None:
+        return D
+    if frames is not None and world_with_parent(cob):
+        return parent_frames(cob, frames)
+    return np.asarray(anim.drive_matrix(s.target, s.bone), float)
+
+
+def parent_frames(cob, frames, force=False):
+    s = cob.nkpath
+    key = (anim.parent_signature(s.target, s.bone), s.target.name, s.bone)
+    hit = _dcache.get(cob.name)
+    frames = np.asarray(frames, int)
+    if not force and hit is not None and hit[0] == key and set(frames.tolist()) <= set(hit[1].tolist()):
+        idx = {f: i for i, f in enumerate(hit[1].tolist())}
+        return hit[2][[idx[f] for f in frames.tolist()]]
+    lo, hi = int(frames.min()), int(frames.max())
+    if hit is not None and hit[0] == key:
+        lo, hi = min(lo, int(hit[1].min())), max(hi, int(hit[1].max()))
+    allf = np.arange(lo, hi + 1)
+    D = anim.drive_frames(bpy.context.scene, s.target, s.bone, allf)
+    _dcache[cob.name] = (key, allf, D)
+    return D[[int(f - lo) for f in frames.tolist()]]
+
+
+def parent_moved(cob):
+    """A world-space path whose target's parent animation changed since it was sampled."""
+    if not world_with_parent(cob):
+        return False
+    s = cob.nkpath
+    hit = _dcache.get(cob.name)
+    return hit is None or hit[0] != (anim.parent_signature(s.target, s.bone), s.target.name, s.bone)
+
+
+def _resample_later(name):
+    """Stepping through frames isn't safe inside a depsgraph update: do it right after."""
+    if name in _resample_pending:
+        return
+
+    def run():
+        _resample_pending.discard(name)
+        cob = bpy.data.objects.get(name)
+        if cob is not None and can_drive(cob):
+            sync(cob)
+        return None
+    _resample_pending.add(name)
+    bpy.app.timers.register(run, first_interval=0.05)
+
+
+def freeze(cob, on):
+    """Freeze Parent: hold a local curve still (the parent's motion taken off) to edit it
+    quickly; turning it off hangs it from the parent again, in the same place relative to it."""
+    s = cob.nkpath
+    if on:
+        if s.space != "PARENT" or s.target is None or not parent_matches(cob, s.target, s.bone):
+            return False
+        D = np.asarray(anim.drive_matrix(s.target, s.bone), float)
+        cob[DREF_KEY] = [float(x) for x in D.ravel()]
+        mw = cob.matrix_world.copy()
+        cob.parent = None
+        cob.matrix_world = mw
+        return True
+    v = cob.get(DREF_KEY)                      # the flag is already off here: read the stored matrix
+    D = np.array(list(v), float).reshape(4, 4) if v is not None and len(v) == 16 else \
+        np.asarray(anim.drive_matrix(s.target, s.bone), float)
+    rel = np.linalg.inv(D) @ np.array(cob.matrix_world)       # the curve relative to the target's space
+    attach_to_parent(cob, s.target, s.bone)
+    bpy.context.view_layer.update()
+    import mathutils
+    now = np.asarray(anim.drive_matrix(s.target, s.bone), float)
+    cob.matrix_world = mathutils.Matrix((now @ rel).tolist())
+    if DREF_KEY in cob:
+        del cob[DREF_KEY]
+    return True
 
 
 def ensure_progress(cob):
@@ -269,7 +373,11 @@ def can_drive(cob):
     if s.bone and (ob.type != "ARMATURE" or s.bone not in ob.pose.bones):
         return False
     if not anim.has_parent(ob, s.bone):
-        return s.space == "WORLD"
+        return s.space == "WORLD" and not s.freeze_parent
+    if s.space == "WORLD":
+        return True                     # stays put in the world; each frame's parent is sampled
+    if s.freeze_parent:
+        return cob.get(DREF_KEY) is not None
     return s.space == "PARENT" and parent_matches(cob, ob, s.bone)
 
 
@@ -311,9 +419,14 @@ def sync(cob):
         lo = int(frames[0]); hi = int(frames[-1])
         if s.written_end > s.written_start:
             lo = min(lo, s.written_start); hi = max(hi, s.written_end)
-        anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
+        Dm = drive_for(cob, frames)
+        anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi), D=Dm)
+        now = bpy.context.scene.frame_current
+        anim.show_now(s.target, anim.location_fcurves(s.target, s.bone), now)
         if s.follow_curve:
-            anim.write_follow(cob, s.target, s.bone, frames, follow_matrices(cob, _tan), (lo, hi))
+            fcs, _v = anim.write_follow(cob, s.target, s.bone, frames, follow_matrices(cob, _tan, Dm), (lo, hi))
+            anim.show_now(s.follow_helper if s.follow_helper is not None and not anim.follow_uses_delta(s.target, s.bone)
+                          else s.target, fcs, now)
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
         # a single key has no range: keep the last real one (used if every key is deleted)
         if frames[-1] > frames[0] and (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
@@ -374,7 +487,7 @@ def _preview(cob, scene):
         return True
     M = np.array(cob.matrix_world)
     pw = progress.Arc(*pts).at_pct([val]) @ M[:3, :3].T + M[:3, 3]
-    loc = anim.world_to_local(s.target, s.bone, pw)[0]
+    loc = anim.world_to_local(s.target, s.bone, pw, drive_for(cob))[0]
     global _busy
     _busy = True
     try:
@@ -386,6 +499,7 @@ def _preview(cob, scene):
     return True
 
 
+@bpy.app.handlers.persistent            # keep working after opening another .blend file
 def on_depsgraph_update(scene, depsgraph):
     """Live: editing the curve, its Progress curve, or moving the target by hand."""
     if _busy:
@@ -416,8 +530,12 @@ def on_depsgraph_update(scene, depsgraph):
                 continue
         except Exception as e:
             print("Motion Path: progress update failed:", e)
+        # world-space path: the parent's animation changed → sample it again, right after
+        if not playing and parent_moved(cob) and cob.name in _dcache:
+            _resample_later(cob.name)
+            continue
         # two-way: the object/bone was moved by hand (Object or Pose Mode)
-        if (s.edit_from_target and not playing and mode in {"OBJECT", "POSE"}
+        if (s.edit_from_target and not playing and not s.freeze_parent and mode in {"OBJECT", "POSE"}
                 and s.target.name in changed_objects and cob.data.name not in changed_curves):
             try:
                 if edit_from_target(cob, scene):
@@ -469,9 +587,7 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
 
 
 def create_default(context, ob, bone, start, end, p0, follow=False):
-    """Alvo parado: uma curva padrão saindo da posição atual (para você moldar)."""
-    if anim.has_parent(ob, bone) and not follow:
-        return None, False, 0
+    """Target that doesn't move: a starter curve from where it is (to shape)."""
     size = 4.0
     if not bone and ob.type == "MESH":
         size = max(4.0, 4.0 * max(ob.dimensions))
@@ -486,8 +602,9 @@ def create_default(context, ob, bone, start, end, p0, follow=False):
 
 def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0, follow_parent=True):
     """Build the curve from the target's motion. Returns (curve object, linked, n points).
-    With a parent and follow_parent, the curve is the motion relative to the parent and
-    hangs from it; otherwise it is the world motion (a trace when there is a parent)."""
+    With a parent and follow_parent (Local), the curve is the motion relative to the parent
+    and hangs from it; otherwise (World) it is where the target goes in the world, and it
+    stays put while still driving the target."""
     scene = context.scene
     follow = follow_parent and anim.has_parent(ob, bone)
     if follow:
@@ -498,12 +615,13 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
     if np.linalg.norm(samples.max(0) - samples.min(0)) < 1e-6:
         p0 = anim.world_pos(ob, bone)
         return create_default(context, ob, bone, start, end, p0, follow)
-    linked = follow or not anim.has_parent(ob, bone)
-    # a world trace of a parented target moves mostly because of the parent: its own keys
-    # don't describe that movement, so its points are placed where the movement bends
-    exact = (not linked) or control == "AUTO"
+    linked = True
+    world_parented = anim.has_parent(ob, bone) and not follow
+    # world space with a moving parent: the movement comes mostly from the parent, so with
+    # Keyframes the points still sit on your pose frames, but every frame must stay on it
+    exact = control == "AUTO" or world_parented
     idx = None
-    if control == "KEYS" and linked:
+    if control == "KEYS":
         ks = anim.key_frames(ob, bone, start, end)
         if len(ks) >= 2:
             idx = sorted(set([0, len(frames) - 1] + [k - start for k in ks]))
@@ -582,7 +700,8 @@ def bake(cob, tol, merge):
     full = np.arange(f0, int(round(frames[-1])) + 1)
     # one value per whole frame (the path gives one per frame already)
     pos = np.array([np.interp(full, frames, pos[:, i]) for i in range(3)]).T
-    vals = anim.world_to_local(s.target, s.bone, pos)
+    Dm = drive_for(cob, full)
+    vals = anim.world_to_local(s.target, s.bone, pos, Dm)
     # tolerance is a distance: split it over the three channels
     vf = np.asarray(vf, float)
     corners = core.path_corners(pos, vf[np.isfinite(vf)] - f0)
@@ -594,7 +713,7 @@ def bake(cob, tol, merge):
     if s.follow_curve:
         tan = np.gradient(pos, axis=0)
         tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
-        mats = follow_matrices(cob, tan)
+        mats = follow_matrices(cob, tan, Dm)
         if anim.follow_uses_delta(s.target, s.bone):
             rvals = anim.matrices_to_values(mats, s.target.rotation_mode)
             rfcs = lambda: anim.delta_fcurves(s.target, create=True)
@@ -738,7 +857,7 @@ def edit_from_target(cob, scene):
     q = loc
     if not bone:
         q = loc + np.array(ob.delta_location)
-    world = np.asarray(anim.drive_matrix(ob, bone), float)
+    world = drive_for(cob)
     pw = world[:3, :3] @ q + world[:3, 3]
     Minv = np.linalg.inv(np.array(cob.matrix_world))
     pl = Minv[:3, :3] @ pw + Minv[:3, 3]

@@ -183,7 +183,20 @@ def drive_matrix(ob, bone):
         import mathutils
         rest = ob.convert_space(pose_bone=pb, matrix=mathutils.Matrix.Identity(4), from_space="LOCAL", to_space="POSE")
         return np.array(ob.matrix_world @ rest)
-    return np.array(ob.matrix_world @ _safe_inv(ob.matrix_basis))
+    # from the parent (not from the object's own matrices, which can be a step behind its
+    # channels right after they were set)
+    import mathutils
+    par = ob.parent
+    if par is None:
+        return np.eye(4)
+    if ob.parent_type == "BONE" and par.type == "ARMATURE" and ob.parent_bone in par.pose.bones:
+        pb = par.pose.bones[ob.parent_bone]
+        P = par.matrix_world @ pb.matrix @ mathutils.Matrix.Translation((0.0, pb.bone.length, 0.0))
+    elif ob.parent_type in {"OBJECT", "ARMATURE"}:
+        P = par.matrix_world
+    else:                                   # vertex parents and the like: from the object itself
+        return np.array(ob.matrix_world @ _safe_inv(ob.matrix_basis))
+    return np.array(P @ ob.matrix_parent_inverse)
 
 
 def _apply(M, P):
@@ -212,9 +225,16 @@ def sample_local(scene, ob, bone, start, end):
 
 
 # ------------------------------------------------------------------ writing
-def world_to_local(ob, bone, P):
-    """World positions (at the current frame) → values for the location channels."""
-    Q = _apply(np.linalg.inv(drive_matrix(ob, bone)), P)
+def world_to_local(ob, bone, P, D=None):
+    """World positions → values for the location channels. D: the drive matrix (4x4, the
+    current frame's by default) or one per position (F,4,4) for a world-space path whose
+    target has a moving parent."""
+    D = drive_matrix(ob, bone) if D is None else np.asarray(D, float)
+    if D.ndim == 3:
+        Di = np.linalg.inv(D)
+        Q = np.einsum("fij,fj->fi", Di[:, :3, :3], np.asarray(P, float)) + Di[:, :3, 3]
+    else:
+        Q = _apply(np.linalg.inv(D), P)
     if bone:
         return Q
     return Q - np.array(ob.delta_location)
@@ -248,9 +268,75 @@ def write_channels(fcs, frames, vals, clear=None):
         fc.update()
 
 
-def write_location(ob, bone, frames, P_world, clear=None):
+def write_location(ob, bone, frames, P_world, clear=None, D=None):
     """Replace the location keys inside the frame range (and `clear`) with one key per frame."""
-    write_channels(location_fcurves(ob, bone, create=True), frames, world_to_local(ob, bone, P_world), clear)
+    write_channels(location_fcurves(ob, bone, create=True), frames, world_to_local(ob, bone, P_world, D), clear)
+
+
+def show_now(owner_id, fcs, frame):
+    """Rewritten keys aren't shown until the frame changes: put this frame's values on the
+    properties now, so the object or bone moves right away (e.g. while editing Path Progress)."""
+    for fc in fcs:
+        if fc is None:
+            continue
+        try:
+            prop = owner_id.path_resolve(fc.data_path)
+            v = fc.evaluate(frame)
+            if abs(prop[fc.array_index] - v) > 1e-7:
+                prop[fc.array_index] = v
+        except (ValueError, TypeError, IndexError, AttributeError):
+            pass
+
+
+def drive_frames(scene, ob, bone, frames):
+    """The drive matrix on each frame (the parent moving): (F,4,4). Steps through the frames."""
+    cur, sub = scene.frame_current, scene.frame_subframe
+    out = []
+    try:
+        for f in frames:
+            scene.frame_set(int(f))
+            out.append(np.asarray(drive_matrix(ob, bone), float))
+    finally:
+        scene.frame_set(cur, subframe=sub)
+    return np.array(out)
+
+
+def parent_signature(ob, bone):
+    """Changes when anything that moves the target's parents changes: their keys and
+    transforms (objects up the chain; for a bone, also its parent bones' keys)."""
+    parts = []
+    names = []
+    if bone and ob.type == "ARMATURE":
+        pb = ob.pose.bones.get(bone)
+        p = pb.parent if pb is not None else None
+        while p is not None:
+            names.append(f'pose.bones["{p.name}"]')
+            parts.append(np.array(p.matrix_basis).tobytes())
+            p = p.parent
+        chain = [ob]
+    else:
+        chain = []
+    o = ob.parent
+    while o is not None:
+        chain.append(o)
+        o = o.parent
+    for o in chain:
+        parts.append(np.array(o.matrix_basis).tobytes())
+        parts.append(np.array(o.matrix_parent_inverse).tobytes())
+        cb = channelbag(o)
+        if cb is None:
+            continue
+        for fc in cb.fcurves:
+            dp = fc.data_path
+            if o == ob and bone:
+                if not any(dp.startswith(n) for n in names) and dp.startswith("pose.bones"):
+                    continue            # the target bone's own keys (and other bones) don't move it
+            kp = fc.keyframe_points
+            a = np.empty(len(kp) * 2); kp.foreach_get("co", a)
+            parts.append(dp.encode() + bytes([fc.array_index]) + a.tobytes())
+            for key in ("handle_left", "handle_right"):
+                h = np.empty(len(kp) * 2); kp.foreach_get(key, h); parts.append(h.tobytes())
+    return hash(b"|".join(parts))
 
 
 # ------------------------------------------------------------------ rotation (Follow Curve)
@@ -296,7 +382,7 @@ def _orthonormal(M3):
     return R
 
 
-def follow_matrices(ob, bone, tangents, up, forward_axis="Y", up_axis="Z"):
+def follow_matrices(ob, bone, tangents, up, forward_axis="Y", up_axis="Z", D=None):
     """World tangents (F,3) and an up vector (world) → per frame, the rotation (3x3, in the
     target's own channel space) that points its forward axis along the path and its up
     axis toward `up`. It acts like a parent's rotation: the target's own rotation goes on top."""
@@ -308,8 +394,11 @@ def follow_matrices(ob, bone, tangents, up, forward_axis="Y", up_axis="Z"):
     if abs(ef @ eu) > 0.5:                              # same axis: take another up
         eu = np.array((0, 0, 1.0)) if abs(ef[2]) < 0.5 else np.array((0, 1.0, 0))
     E = np.stack([ef, eu, np.cross(ef, eu)], axis=1)    # local axes as columns
-    D = np.asarray(drive_matrix(ob, bone), float)
-    Dinv = _orthonormal(D[:3, :3]).T
+    D = np.asarray(drive_matrix(ob, bone) if D is None else D, float)
+    if D.ndim == 3:
+        Dinvs = [_orthonormal(d[:3, :3]).T for d in D]
+    else:
+        Dinvs = [_orthonormal(D[:3, :3]).T] * len(T)
     good = np.linalg.norm(T, axis=1) > 1e-9
     if not good.any():
         T = np.tile(np.array([0, 1.0, 0]), (len(T), 1))
@@ -329,7 +418,7 @@ def follow_matrices(ob, bone, tangents, up, forward_axis="Y", up_axis="Z"):
         prev_side = side
         u = np.cross(side, t)
         W = np.stack([t, u, np.cross(t, u)], axis=1)    # where the local axes go, in the world
-        out.append(Dinv @ W @ E.T)
+        out.append(Dinvs[i] @ W @ E.T)
     return out
 
 
