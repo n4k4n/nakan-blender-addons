@@ -25,13 +25,13 @@ Paths made with versions before 2.0 (radius easing and Ctrl+T) are turned into P
 ## How to use
 
 1. Animate the object (or pose bone) roughly with a few location keys: where it should be, more or less, on each frame.
-2. Select it (for a bone, select it in Pose Mode) and open the **Motion Path** tab in the sidebar (N).
+2. Select it (for a bone, select it in Pose Mode) and open the **Motion Path** tab in the sidebar (N). Everything (Shape, Timing, Rotate Along Path, Bake, Options) is right there with the object or bone selected; you only go into the curve to edit its points.
 3. If it has a parent, pick **Local** (the curve travels with the parent) or **World** (the curve stays put). Click **Location Keys → Motion Path**: its location keys become a Bezier curve that drives its location, plus a Path Progress timing (your keys are backed up). In the operator panel at the bottom left you can change the frame range and whether points come from your keys or are placed automatically.
 4. The curve and its timing come out smooth. Very rough poses? In **Shape**, press **Smooth Points** to also even out the points (Strength in the operator panel at the bottom left). In Edit Mode, only the selected points are smoothed.
 5. With the object or bone selected, press **Alt+Tab**: you're in the path's Edit Mode. Move points and handles: the animation updates, and the object still passes each point on its frame. **Alt+Tab** again takes you back to the object or bone.
 6. Select the object (or the bone in Pose Mode) and open the Graph Editor. **Path Progress** is its timing: move keys, shape handles, add keys (the Progress slider in the sidebar is keyable with I). The location keys the path writes are hidden there, so only Progress shows.
 7. Add points with Subdivide or Extrude, or delete them: the rest keeps its timing. You can also go to any frame and move the object or bone: a point is made there and Progress gets a key on that frame.
-8. To make it turn with the path, click **Rotate Along Path** (in the panel of the object or bone, or under **Rotation** on the path). Set **Forward** (the axis that points where it goes) and **Up**. Keep animating its rotation as usual: it goes on top of the turn.
+8. To make it turn with the path, tick **Rotate Along Path**. Set **Forward** (the axis that points where it goes) and **Up**. Keep animating its rotation as usual: it goes on top of the turn.
 9. In **Timing**, **Frame Start / End** stretch the whole timing, **Even Speed** gives constant speed from the first to the last key, and **Match Pose Timing** puts a key on each original pose. **Restore Keys** puts your original keys back.
 10. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. The curve stays as a reference; **Link to Target** makes it drive the animation again.
 

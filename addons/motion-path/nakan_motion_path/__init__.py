@@ -203,6 +203,26 @@ def _active_path(context):
     return None
 
 
+def _ctx_path(context):
+    """The active path curve, or the driving path of the selected object/bone."""
+    c = _active_path(context)
+    if c is not None:
+        return c
+    ob, bone = anim.target_from_context(context)
+    if ob is None:
+        return None
+    c = path_for(ob, bone)
+    return c if c is not None and path.can_drive(c) else None
+
+
+def _restore_pose(context, c, was_pose):
+    """Back to Pose Mode on the bone after an operator had to switch to Object Mode."""
+    s = c.nkpath
+    if was_pose and s.target is not None and s.target.type == "ARMATURE":
+        with context.temp_override(active_object=s.target, object=s.target, selected_objects=[s.target]):
+            bpy.ops.object.mode_set(mode="POSE")
+
+
 class NKPATH_OT_update(bpy.types.Operator):
     bl_idname = "nkpath.update"
     bl_label = "Rewrite Keys Now"
@@ -212,18 +232,18 @@ class NKPATH_OT_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         return c is not None and path.can_drive(c)
 
     def execute(self, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         path._dcache.pop(c.name, None)          # world space: sample the parent's movement again
         path.sync(c)
         return {"FINISHED"}
 
 
 def _driving_path(context):
-    c = _active_path(context)
+    c = _ctx_path(context)
     return c if c is not None and path.can_drive(c) else None
 
 
@@ -335,11 +355,11 @@ class NKPATH_OT_restore(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         return c is not None and c.nkpath.linked and c.nkpath.rough_action is not None
 
     def execute(self, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         s = c.nkpath
         ok = anim.restore_location(s.target, s.bone, s.rough_action)
         s.linked = False
@@ -410,10 +430,10 @@ class NKPATH_OT_smooth(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _active_path(context) is not None
+        return _ctx_path(context) is not None
 
     def execute(self, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         was_edit = context.mode == "EDIT_CURVE"
         if was_edit:
             bpy.ops.object.mode_set(mode="OBJECT")
@@ -447,22 +467,24 @@ class NKPATH_OT_bake(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         return c is not None and path.can_drive(c)
 
     def invoke(self, context, event):
-        s = _active_path(context).nkpath
+        s = _ctx_path(context).nkpath
         self.tolerance, self.merge = s.bake_tolerance, s.bake_merge
         return self.execute(context)
 
     def execute(self, context):
-        c = _active_path(context)
+        c = _ctx_path(context)
         s = c.nkpath
         s.bake_tolerance, s.bake_merge = self.tolerance, self.merge
+        was_pose = context.mode == "POSE"
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
         n_frames = max(1, s.written_end - s.written_start + 1)
         counts = path.bake(c, self.tolerance, self.merge)
+        _restore_pose(context, c, was_pose)
         if counts is None:
             self.report({"WARNING"}, "Nothing to bake.")
             return {"CANCELLED"}
@@ -538,17 +560,6 @@ def _path_header(layout, c):
     row = layout.row(align=True)
     row.prop(c.nkpath, "color", text="")
     row.prop(c.nkpath, "pinned", text="Always Show", toggle=True, icon="PINNED" if c.nkpath.pinned else "UNPINNED")
-
-
-def _draw_follow(layout, s):
-    """Follow Curve toggle, with Forward/Up when it is on."""
-    col = layout.column(align=True)
-    col.prop(s, "follow_curve", text="Rotate Along Path", toggle=True, icon="ORIENTATION_GIMBAL")
-    if s.follow_curve:
-        col.prop(s, "forward_axis", text="Forward")
-        col.prop(s, "up_axis", text="Up")
-        if s.forward_axis.strip("-") == s.up_axis.strip("-"):
-            col.label(text="Forward and Up are the same axis", icon="ERROR")
 
 
 def _edit_path_target(context):
@@ -662,10 +673,14 @@ class NKPATH_PT_main(bpy.types.Panel):
             box.label(text=c.name, icon="CURVE_BEZCURVE")
             draw_progress(box, context, c)
             _path_header(box, c)
-            _draw_follow(box, c.nkpath)
+            s = c.nkpath
+            if s.space == "PARENT":
+                box.prop(s, "freeze_parent", icon="FREEZE" if s.freeze_parent else "PINNED")
             row = layout.row()
             row.scale_y = 1.2
             row.operator("nkpath.edit_path", text="Edit Path  (Alt+Tab)", icon="EDITMODE_HLT")
+            if s.rough_action is not None:
+                layout.operator("nkpath.restore", text="Restore Keys", icon="LOOP_BACK")
             return
         sc = context.scene
         if anim.has_parent(ob, bone):
@@ -717,7 +732,7 @@ class _PathSub:
 
     @classmethod
     def poll(cls, context):
-        return _active_path(context) is not None
+        return _ctx_path(context) is not None
 
 
 class NKPATH_PT_shape(_PathSub, bpy.types.Panel):
@@ -735,12 +750,13 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        c = _active_path(context)
+        c = _ctx_path(context)
         s = c.nkpath
         if not path.can_drive(c):
             layout.label(text="Not driving", icon="UNLINKED")
             return
-        draw_progress(layout, context, c)
+        if _active_path(context) is not None:
+            draw_progress(layout, context, c)
         col = layout.column(align=True)
         col.prop(s, "frame_start", text="Frame Start")
         col.prop(s, "frame_end", text="End")
@@ -750,15 +766,14 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
 
 
 class NKPATH_PT_rotation(_PathSub, bpy.types.Panel):
-    bl_label = "Rotation"
-    bl_options = {"DEFAULT_CLOSED"}
+    bl_label = "Rotate Along Path"
 
     def draw_header(self, context):
-        self.layout.prop(_active_path(context).nkpath, "follow_curve", text="")
+        self.layout.prop(_ctx_path(context).nkpath, "follow_curve", text="")
 
     def draw(self, context):
         layout = self.layout
-        s = _active_path(context).nkpath
+        s = _ctx_path(context).nkpath
         col = layout.column()
         col.active = s.follow_curve
         row = col.row(align=True)
@@ -777,7 +792,7 @@ class NKPATH_PT_bake(_PathSub, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        c = _active_path(context)
+        c = _ctx_path(context)
         s = c.nkpath
         col = layout.column(align=True)
         col.prop(s, "bake_tolerance")
@@ -794,7 +809,7 @@ class NKPATH_PT_options(_PathSub, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        s = _active_path(context).nkpath
+        s = _ctx_path(context).nkpath
         col = layout.column(align=True)
         col.prop(s, "show_frames", text="Frame Dots")
         col.prop(s, "only_with_target")
