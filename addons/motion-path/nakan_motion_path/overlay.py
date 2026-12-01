@@ -151,7 +151,8 @@ def draw_px():
     except Exception:
         return
     font = 0
-    blf.size(font, 12)
+    scale = bpy.context.preferences.system.ui_scale or 1.0       # follows the screen (Retina) and UI scale
+    blf.size(font, 11 * scale)
     for cob in paths:
         d = _data(cob)
         if d is None:
@@ -162,7 +163,7 @@ def draw_px():
             if xy is None:
                 continue
             blf.color(font, 1.0, 0.85, 0.4, 1.0)
-            blf.position(font, xy.x + 8, xy.y + 8, 0)
+            blf.position(font, xy.x + 7 * scale, xy.y + 7 * scale, 0)
             blf.draw(font, f"{f:.0f}")
 
 

@@ -26,8 +26,9 @@ def _note(**kw):
 class NKPATH_OT_ease(bpy.types.Operator):
     bl_idname = "nkpath.ease"
     bl_label = "Scale Easing"
-    bl_description = ("Scale the radius (easing) of the selected points: bigger = slower around them. The points "
-                      "keep their frames. Ctrl: steps of 0.1, Shift: precise, type a number, O / mouse wheel: proportional")
+    bl_description = ("Ease: the frames stick to the selected points (bigger = closer). With proportional editing "
+                      "the neighbour points also slide along the path toward them, by their influence, keeping the "
+                      "drawing. Every point keeps its frame. Ctrl: steps of 0.1, Shift: precise, type a number")
     bl_options = {"REGISTER", "UNDO", "GRAB_CURSOR", "BLOCKING"}
 
     factor: bpy.props.FloatProperty(name="Scale", default=1.0, min=0.0)
@@ -50,24 +51,82 @@ class NKPATH_OT_ease(bpy.types.Operator):
 
     def _apply(self, context):
         f = max(float(self.factor), 0.0)
-        # radius 0/negative means "natural" (1); below MIN_EASE nothing changes on screen,
-        # so scaling starts from there and never sinks into a range where Alt+S looks dead
+        w = self.w
+        sel = w >= 0.999
+        # the selected points: radius = how hard the frames stick to them
+        # (0/negative means natural = 1; below MIN_EASE nothing changes on screen)
         base = np.where(self.r0 <= 0.0, 1.0, np.maximum(self.r0, core.MIN_EASE))
-        r = np.maximum(base * (1.0 + self.w * (f - 1.0)), core.MIN_EASE)
-        r = np.where(self.w > 0, r, self.r0)
-        self.sp.bezier_points.foreach_set("radius", r)
+        r = np.where(sel, np.clip(base * f, core.MIN_EASE, 100.0), self.r0)
+        # proportional: the neighbour points slide along the path toward the selected ones,
+        # by their influence; the curve keeps its drawing and every point keeps its frame
+        P, HL, HR = self.P0, self.HL0, self.HR0
+        n = len(w)
+        slide = (w > 1e-4) & ~sel
+        slide[0] = slide[-1] = False
+        if slide.any() and abs(f - 1.0) > 1e-6 and sel.any():
+            S0 = self.shape.S
+            Sn = S0.copy()
+            cs = S0[sel]
+            for i in np.nonzero(slide)[0]:
+                c = cs[np.argmin(np.abs(cs - S0[i]))]
+                g = 1.0 / (1.0 + w[i] * (f - 1.0)) if f >= 1.0 else 1.0 + w[i] * (1.0 / max(f, 1e-3) - 1.0)
+                Sn[i] = c + (S0[i] - c) * g
+            eps = self.shape.total * 1e-4
+            Sn[0], Sn[-1] = S0[0], S0[-1]
+            for i in range(1, n):
+                Sn[i] = max(Sn[i], Sn[i - 1] + eps)
+            Sn[-1] = S0[-1]
+            for i in range(n - 2, -1, -1):
+                Sn[i] = min(Sn[i], Sn[i + 1] - eps)
+            moved = np.abs(Sn - S0) > eps * 0.5
+            if moved.any():
+                P, HL, HR = core.slide_points(self.shape, Sn, self.HL0, self.HR0, moved)
+        bp = self.sp.bezier_points
+        bp.foreach_set("handle_left_type", np.full(n, self.FREE, np.int32))
+        bp.foreach_set("handle_right_type", np.full(n, self.FREE, np.int32))
+        bp.foreach_set("co", np.asarray(P, float).ravel())
+        bp.foreach_set("handle_left", np.asarray(HL, float).ravel())
+        bp.foreach_set("handle_right", np.asarray(HR, float).ravel())
+        bp.foreach_set("handle_left_type", self.lt0)
+        bp.foreach_set("handle_right_type", self.rt0)
+        bp.foreach_set("radius", r)
         self.cob.data.update_tag()
         path.sync(self.cob)
         for a in context.screen.areas:
             if a.type in {"VIEW_3D", "DOPESHEET_EDITOR", "GRAPH_EDITOR", "TIMELINE"}:
                 a.tag_redraw()
 
+    def _capture(self):
+        bp = self.sp.bezier_points
+        n = len(bp)
+        get = lambda key: (lambda a: (bp.foreach_get(key, a), a.reshape(-1, 3))[1])(np.empty(n * 3))
+        self.P0, self.HL0, self.HR0 = get("co"), get("handle_left"), get("handle_right")
+        self.r0 = np.empty(n); bp.foreach_get("radius", self.r0)
+        self.lt0 = np.empty(n, np.int32); bp.foreach_get("handle_left_type", self.lt0)
+        self.rt0 = np.empty(n, np.int32); bp.foreach_get("handle_right_type", self.rt0)
+        self.FREE = bp[0].bl_rna.properties["handle_left_type"].enum_items["FREE"].value
+        self.shape = core.Shape(self.P0, self.HL0, self.HR0)
+
+    def _restore(self):
+        bp = self.sp.bezier_points
+        n = len(self.r0)
+        bp.foreach_set("handle_left_type", np.full(n, self.FREE, np.int32))
+        bp.foreach_set("handle_right_type", np.full(n, self.FREE, np.int32))
+        bp.foreach_set("co", self.P0.ravel())
+        bp.foreach_set("handle_left", self.HL0.ravel())
+        bp.foreach_set("handle_right", self.HR0.ravel())
+        bp.foreach_set("handle_left_type", self.lt0)
+        bp.foreach_set("handle_right_type", self.rt0)
+        bp.foreach_set("radius", self.r0)
+        self.cob.data.update_tag()
+        path.sync(self.cob)
+
     def _header(self, context):
         ts = context.scene.tool_settings
         typed = f"  [{self.typed}]" if self.typed else ""
         prop = (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if self.cob.nkpath.along_path else "")
                 if ts.use_proportional_edit else "")
-        context.area.header_text_set(f"Easing (radius) ×{self.factor:.3f}{typed}{prop}"
+        context.area.header_text_set(f"Ease ×{self.factor:.3f}{typed}{prop}"
                                      "   Ctrl: steps · Shift: precise · Wheel: size · Esc: cancel")
 
     def _mouse_factor(self, event):
@@ -88,7 +147,7 @@ class NKPATH_OT_ease(bpy.types.Operator):
         self.sp = self.cob.data.splines[0]
         bp = self.sp.bezier_points
         n = len(bp)
-        self.r0 = np.empty(n); bp.foreach_get("radius", self.r0)
+        self._capture()
         sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
         _note(event="invoke", selected=[int(i) for i in np.nonzero(sel)[0]], radius=[round(float(x), 3) for x in self.r0[sel]])
         if not sel.any():
@@ -142,9 +201,7 @@ class NKPATH_OT_ease(bpy.types.Operator):
             return {"FINISHED"}
         elif event.type in {"RIGHTMOUSE", "ESC"} and event.value == "PRESS":
             _note(event="cancel", key=event.type)
-            self.sp.bezier_points.foreach_set("radius", self.r0)
-            self.cob.data.update_tag()
-            path.sync(self.cob)
+            self._restore()
             context.area.header_text_set(None)
             for a in context.screen.areas:
                 a.tag_redraw()
@@ -155,8 +212,7 @@ class NKPATH_OT_ease(bpy.types.Operator):
         """Redo panel / direct call with a factor."""
         self.cob = context.active_object
         self.sp = self.cob.data.splines[0]
-        n = len(self.sp.bezier_points)
-        self.r0 = np.empty(n); self.sp.bezier_points.foreach_get("radius", self.r0)
+        self._capture()
         path.ensure_frames(self.cob)
         self.w = self._weights(context)
         self._apply(context)

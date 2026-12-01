@@ -165,12 +165,39 @@ def vertex_speeds(S, D, radii):
     return u / r
 
 
+def ease_exponent(radius):
+    """Radius → how hard the frames stick to that point. 1 = no ease."""
+    r = np.asarray(radius, float)
+    r = np.where(r <= 0.0, 1.0, r)
+    return np.clip(r, MIN_EASE, 100.0)
+
+
+_BETA_T = np.linspace(0.0, 1.0, 257)
+
+
+def beta_warp(t, a, b):
+    """Time warp inside a stretch: a > 1 holds the start (frames bunch at the first point),
+    b > 1 holds the end; a = b = 1 leaves time as it is. (Regularised incomplete beta.)"""
+    if abs(a - 1.0) < 1e-6 and abs(b - 1.0) < 1e-6:
+        return np.asarray(t, float)
+    g = _BETA_T
+    mid = 0.5 * (g[1:] + g[:-1])
+    lp = (a - 1.0) * np.log(mid) + (b - 1.0) * np.log1p(-mid)
+    pdf = np.exp(lp - lp.max())
+    cdf = np.r_[0.0, np.cumsum(pdf)]
+    cdf /= cdf[-1]
+    return np.interp(t, g, cdf)
+
+
 def _ease_positions(pos, vidx, D, radii, frames):
-    """Position at each frame: inside each stretch the distance follows a cubic ease
-    (Hermite in time) whose end speeds are the speeds at its two points."""
+    """Position at each frame. The speed flows through the points like auto keyframes
+    (Hermite on the natural speeds); each point's radius then holds time near it: radius 1
+    nothing, bigger = the frames stick to the point (up to almost on it), smaller = it
+    passes faster."""
     s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pos, axis=0), axis=1))]
     S = s[vidx]
-    c = vertex_speeds(S, D, radii)
+    K = len(S)
+    c = vertex_speeds(S, D, np.ones(K))
     L = np.diff(S)
     dt = np.maximum(np.diff(D), 1e-6)
     v = L / dt
@@ -178,16 +205,102 @@ def _ease_positions(pos, vidx, D, radii, frames):
         m0 = np.where(v > 1e-12, c[:-1] / v, 1.0)
         m1 = np.where(v > 1e-12, c[1:] / v, 1.0)
     m0 = np.clip(m0, 0.0, 3.0); m1 = np.clip(m1, 0.0, 3.0)        # ≤ 3 keeps it moving forward
-    k = np.clip(np.searchsorted(D, frames, side="right") - 1, 0, len(D) - 2)
+    ex = ease_exponent(radii)
+    k = np.clip(np.searchsorted(D, frames, side="right") - 1, 0, K - 2)
     t = np.clip((frames - D[k]) / dt[k], 0.0, 1.0)
+    for j in np.unique(k):
+        sel = k == j
+        t[sel] = beta_warp(t[sel], ex[j], ex[j + 1])
     t2, t3 = t * t, t * t * t
     frac = (t3 - 2 * t2 + t) * m0[k] + (-2 * t3 + 3 * t2) + (t3 - t2) * m1[k]
     arc = S[k] + np.clip(frac, 0.0, 1.0) * L[k]
     out = np.stack([np.interp(arc, s, pos[:, i]) for i in range(3)], axis=1)
-    j = np.clip(np.searchsorted(s, arc) , 1, len(pos) - 1)
+    j = np.clip(np.searchsorted(s, arc), 1, len(pos) - 1)
     tan = pos[j] - pos[j - 1]
     tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
     return out, tan
+
+
+# ------------------------------------------------------------------ sliding points along the shape
+class Shape:
+    """The path's drawing, frozen, to slide points along it and rebuild the curve so it
+    keeps the same look."""
+
+    def __init__(self, P, HL, HR, n=96):
+        self.pos, seg, frac, self.s = dense(P, HL, HR, n)
+        K = len(P)
+        self.S = np.r_[0.0, [self.s[np.nonzero(seg == k - 1)[0][-1]] for k in range(1, K)]]
+        self.total = self.s[-1]
+
+    def at(self, arc):
+        arc = np.clip(arc, 0.0, self.total)
+        return np.stack([np.interp(arc, self.s, self.pos[:, i]) for i in range(3)], axis=-1)
+
+    def tangent(self, arc, h=None):
+        h = h or self.total * 1e-3
+        d = self.at(np.minimum(arc + h, self.total)) - self.at(np.maximum(arc - h, 0.0))
+        return d / max(np.linalg.norm(d), 1e-12)
+
+    def fit(self, a0, a1, t0=None, t1=None, m=32, iterations=6):
+        """Cubic Bezier from arc a0 to a1 that follows the drawing (end tangents fixed,
+        handle lengths by least squares, with the sample parameters refined by Newton)."""
+        p0, p3 = self.at(a0), self.at(a1)
+        t0 = self.tangent(a0) if t0 is None else t0
+        t1 = -self.tangent(a1) if t1 is None else t1
+        Q = self.at(np.linspace(a0, a1, m))
+        chord = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))]
+        u = chord / max(chord[-1], 1e-12)
+        seg = np.linalg.norm(p3 - p0)
+        best = None
+        for _ in range(iterations):
+            b0 = (1 - u) ** 3; b1 = 3 * (1 - u) ** 2 * u; b2 = 3 * (1 - u) * u ** 2; b3 = u ** 3
+            A1 = b1[:, None] * t0; A2 = b2[:, None] * t1
+            R = Q - (b0 + b1)[:, None] * p0 - (b2 + b3)[:, None] * p3
+            C = np.array([[np.sum(A1 * A1), np.sum(A1 * A2)], [np.sum(A1 * A2), np.sum(A2 * A2)]])
+            X = np.array([np.sum(A1 * R), np.sum(A2 * R)])
+            try:
+                al1, al2 = np.linalg.solve(C, X)
+            except np.linalg.LinAlgError:
+                al1 = al2 = seg / 3
+            if not (al1 > seg * 1e-3 and al2 > seg * 1e-3) or max(al1, al2) > 3 * max(seg, 1e-9) + (a1 - a0):
+                al1 = al2 = seg / 3
+            h0, h1 = p0 + t0 * al1, p3 + t1 * al2
+            B = b0[:, None] * p0 + b1[:, None] * h0 + b2[:, None] * h1 + b3[:, None] * p3
+            err = float(np.max(np.linalg.norm(B - Q, axis=1)))
+            if best is None or err < best[0]:
+                best = (err, h0, h1)
+            # Newton step on each sample's parameter
+            d1 = 3 * ((1 - u) ** 2)[:, None] * (h0 - p0) + 6 * ((1 - u) * u)[:, None] * (h1 - h0) + 3 * (u ** 2)[:, None] * (p3 - h1)
+            d2 = 6 * (1 - u)[:, None] * (h1 - 2 * h0 + p0) + 6 * u[:, None] * (p3 - 2 * h1 + h0)
+            diff = B - Q
+            num = np.sum(diff * d1, axis=1)
+            den = np.sum(d1 * d1, axis=1) + np.sum(diff * d2, axis=1)
+            u = np.clip(u - np.where(np.abs(den) > 1e-12, num / den, 0.0), 0.0, 1.0)
+            u[0], u[-1] = 0.0, 1.0
+        return p0, best[1], best[2], p3
+
+
+def slide_points(shape, S_new, HL, HR, moved):
+    """Rebuild the curve with its points at new arc positions on the frozen drawing.
+    Stretches whose ends did not move keep their handles."""
+    K = len(S_new)
+    P = shape.at(np.asarray(S_new, float))
+    HL = np.array(HL, float); HR = np.array(HR, float)
+    for k in range(K - 1):
+        if not (moved[k] or moved[k + 1]):
+            continue
+        t0 = None if moved[k] else (HR[k] - P[k]) / max(np.linalg.norm(HR[k] - P[k]), 1e-12)
+        t1 = None if moved[k + 1] else (HL[k + 1] - P[k + 1]) / max(np.linalg.norm(HL[k + 1] - P[k + 1]), 1e-12)
+        _p0, h0, h1, _p3 = shape.fit(S_new[k], S_new[k + 1], t0, t1)
+        HR[k] = h0; HL[k + 1] = h1
+    # a moved point keeps its two handles in line
+    for k in range(K):
+        if moved[k]:
+            if k == 0:
+                HL[k] = 2 * P[k] - HR[k]
+            elif k == K - 1:
+                HR[k] = 2 * P[k] - HL[k]
+    return P, HL, HR
 
 
 def fit_radii(P, HL, HR, key_times):
