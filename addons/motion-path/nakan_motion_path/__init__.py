@@ -71,6 +71,9 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     bake_merge: IntProperty(name="Merge Frames", default=4, min=0, soft_max=24,
                             description=("Keys of X, Y and Z closer than this many frames are put on the same frame, "
                                          "so they line up in the Graph Editor. 0 = each channel on its own"))
+    edit_from_target: BoolProperty(name="Edit from Target", default=True,
+                                   description=("Moving the object/bone by hand (Object or Pose Mode) edits the path: "
+                                                "the point on that frame moves, or a new point is made on that frame"))
     along_path: BoolProperty(name="Along the Path", default=True, update=_along_changed,
                              description=("Proportional editing (Alt+S and Ctrl+T) reaches the neighbour points in "
                                           "order along the path, not the nearest points in space. Only on motion paths"))
@@ -747,6 +750,7 @@ class NKPATH_PT_options(_PathSub, bpy.types.Panel):
         col = layout.column(align=True)
         col.prop(s, "show_frames", text="Show Frame Dots")
         col.prop(s, "live")
+        col.prop(s, "edit_from_target")
         layout.operator("nkpath.update", icon="FILE_REFRESH")
 
 

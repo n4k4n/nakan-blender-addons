@@ -425,10 +425,24 @@ def on_depsgraph_update(scene, depsgraph):
             changed_objects.add(idd.name)
     if not changed_curves and not changed_objects:
         return
+    try:
+        mode = bpy.context.mode
+        playing = bpy.context.screen is not None and bpy.context.screen.is_animation_playing
+    except AttributeError:
+        mode, playing = "", False
     for cob in path_objects():
         s = cob.nkpath
         if not s.live or not s.linked:
             continue
+        # two-way: the object/bone was moved by hand (Object or Pose Mode)
+        if (s.edit_from_target and not playing and mode in {"OBJECT", "POSE"} and s.target is not None
+                and s.target.name in changed_objects and cob.data.name not in changed_curves
+                and can_drive(cob)):
+            try:
+                if edit_from_target(cob, scene):
+                    continue
+            except Exception as e:          # never break the user's transform
+                print("Motion Path: edit from target failed:", e)
         if cob.data.name in changed_curves or cob.name in changed_objects:
             # a curve that only moved with its parent (playback, posing the parent) is skipped
             if _sig.get(cob.name) == signature(cob):
@@ -645,3 +659,139 @@ def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_hand
     if keep_points:
         return int(n if movable is None else movable.sum())
     return int(n - 2 if movable is None else movable[1:-1].sum())
+
+
+# ------------------------------------------------------------------ two-way: pose → path
+def _hand_moved(ob, bone, frame):
+    """The target's location was changed by hand at this frame: the property no longer
+    matches what the keys give (scrubbing, playback or constraints never cause this).
+    Returns the location values (+ delta for objects) or None."""
+    fcs = anim.location_fcurves(ob, bone)
+    if any(fc is None for fc in fcs):
+        return None
+    loc = np.array(ob.pose.bones[bone].location if bone else ob.location, float)
+    keyed = np.array([fc.evaluate(frame) for fc in fcs])
+    if np.abs(loc - keyed).max() < 1e-5:
+        return None
+    return loc
+
+
+def _rebuild_spline(cob, P, HL, HR, R, T):
+    """Rewrite the path's spline with these points (used to insert one)."""
+    cu = cob.data
+    old = cu.splines[0]
+    res, smooth = old.resolution_u, old.use_smooth
+    cu.splines.remove(old)
+    sp = cu.splines.new("BEZIER")
+    sp.resolution_u, sp.use_smooth = res, smooth
+    n = len(P)
+    sp.bezier_points.add(n - 1)
+    bp = sp.bezier_points
+    free = bp[0].bl_rna.properties["handle_left_type"].enum_items["FREE"].value
+    aligned = bp[0].bl_rna.properties["handle_left_type"].enum_items["ALIGNED"].value
+    bp.foreach_set("handle_left_type", np.full(n, free, np.int32))
+    bp.foreach_set("handle_right_type", np.full(n, free, np.int32))
+    bp.foreach_set("co", np.asarray(P, float).ravel())
+    bp.foreach_set("handle_left", np.asarray(HL, float).ravel())
+    bp.foreach_set("handle_right", np.asarray(HR, float).ravel())
+    bp.foreach_set("radius", np.asarray(R, float))
+    bp.foreach_set("tilt", np.asarray(T, float))
+    bp.foreach_set("handle_left_type", np.full(n, aligned, np.int32))
+    bp.foreach_set("handle_right_type", np.full(n, aligned, np.int32))
+    cu.update_tag()
+
+
+def edit_from_target(cob, scene):
+    """You moved the object/bone at this frame: the path follows. A point already on this
+    frame moves there; otherwise a new point is made on this frame (the curve is split
+    exactly where the object is at that frame, so the rest keeps its shape) and moved to
+    where you put it. Before the first / after the last point the path grows."""
+    s = cob.nkpath
+    ob, bone = s.target, s.bone
+    f = int(scene.frame_current)
+    loc = _hand_moved(ob, bone, f)
+    if loc is None:
+        return False
+    d = _local_points(cob)
+    if d is None:
+        return False
+    sp, P, HL, HR, R = d
+    n = len(P)
+    T = np.empty(n); sp.bezier_points.foreach_get("tilt", T)
+    base = ensure_frames(cob)
+    if base is None:
+        return False
+    # where the hand-set location is, in the curve's own space
+    q = loc                        # the drive matrix takes the location values (+delta for objects)
+    if not bone:
+        q = loc + np.array(ob.delta_location)
+    world = np.asarray(anim.drive_matrix(ob, bone), float)
+    pw = world[:3, :3] @ q + world[:3, 3]
+    Minv = np.linalg.inv(np.array(cob.matrix_world))
+    pl = Minv[:3, :3] @ pw + Minv[:3, 3]
+    res = evaluate(cob)
+    if res is None:
+        return False
+    frames, _pos, D, _t = res
+    global _busy
+    _busy = True
+    try:
+        hit = np.nonzero(np.abs(np.asarray(D) - f) < 0.5)[0]
+        if len(hit):
+            k = int(hit[0])
+            dv = pl - P[k]
+            P[k] += dv; HL[k] += dv; HR[k] += dv
+            sp.bezier_points.foreach_set("co", P.ravel())
+            sp.bezier_points.foreach_set("handle_left", HL.ravel())
+            sp.bezier_points.foreach_set("handle_right", HR.ravel())
+            cob.data.update_tag()
+        elif f > D[-1] or f < D[0]:
+            end = f > D[-1]
+            k = n - 1 if end else 0
+            dirv = (pl - P[k]) / 3.0
+            hl, hr = (pl - dirv, pl + dirv) if end else (pl + dirv, pl - dirv)
+            if end:
+                P = np.vstack([P, pl]); HL = np.vstack([HL, hl]); HR = np.vstack([HR, hr])
+                R = np.r_[R, 1.0]; T = np.r_[T, 0.0]; base = np.r_[base, float(f)]
+            else:
+                P = np.vstack([pl, P]); HL = np.vstack([hl, HL]); HR = np.vstack([hr, HR])
+                R = np.r_[1.0, R]; T = np.r_[0.0, T]; base = np.r_[float(f), base]
+            _rebuild_spline(cob, P, HL, HR, R, T)
+            if end:
+                s.frame_end = f
+            else:
+                s.frame_start = f
+            set_frames(cob, base)
+        else:
+            k = int(np.searchsorted(np.asarray(D), f) - 1)
+            k = min(max(k, 0), n - 2)
+            # split the stretch exactly where the object is at frame f (de Casteljau)
+            qw = _pos[int(f - frames[0])]
+            ql = Minv[:3, :3] @ qw + Minv[:3, 3]
+            ts = np.linspace(0.0, 1.0, 241)
+            b0 = (1 - ts) ** 3; b1 = 3 * (1 - ts) ** 2 * ts; b2 = 3 * (1 - ts) * ts ** 2; b3 = ts ** 3
+            curve = b0[:, None] * P[k] + b1[:, None] * HR[k] + b2[:, None] * HL[k + 1] + b3[:, None] * P[k + 1]
+            t = float(ts[int(np.argmin(np.linalg.norm(curve - ql, axis=1)))])
+            t = min(max(t, 0.02), 0.98)
+            lerp = lambda a, b: a + (b - a) * t
+            ab, bc, cd = lerp(P[k], HR[k]), lerp(HR[k], HL[k + 1]), lerp(HL[k + 1], P[k + 1])
+            abc, bcd = lerp(ab, bc), lerp(bc, cd)
+            m = lerp(abc, bcd)
+            dv = pl - m
+            HR[k] = ab; HL[k + 1] = cd
+            P = np.insert(P, k + 1, m + dv, axis=0)
+            HL = np.insert(HL, k + 1, abc + dv, axis=0)
+            HR = np.insert(HR, k + 1, bcd + dv, axis=0)
+            R = np.insert(R, k + 1, 1.0)
+            T = np.insert(T, k + 1, 0.0)
+            nb = float(f)
+            if not base[k] < nb < base[k + 1]:
+                nb = 0.5 * (base[k] + base[k + 1])
+            base = np.insert(base, k + 1, nb)
+            _rebuild_spline(cob, P, HL, HR, R, T)
+            set_frames(cob, base)
+    finally:
+        _busy = False
+    sync(cob)
+    _snapshot(cob)
+    return True
