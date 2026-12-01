@@ -30,6 +30,46 @@ def _selected_and_dist(cob, along_path=False):
     return sel, d
 
 
+_running = None     # name of the path while Ctrl+T is active (the overlay shows its influence)
+
+
+def _ahead_dist(cob, along_path=False):
+    """Like _selected_and_dist, but only the points after a selected one (in the direction of
+    the curve) are reached; the ones before get no influence."""
+    sel, _d = _selected_and_dist(cob, along_path)
+    n = len(sel)
+    if not sel.any():
+        return sel, np.full(n, np.inf)
+    sp = cob.data.splines[0]
+    co = np.empty(n * 3); sp.bezier_points.foreach_get("co", co); co = co.reshape(-1, 3)
+    M = np.array(cob.matrix_world)
+    co = co @ M[:3, :3].T + M[:3, 3]
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(co, axis=0), axis=1))]
+    d = np.full(n, np.inf)
+    last = None
+    for i in range(n):
+        if sel[i]:
+            last = i
+        if last is not None:
+            d[i] = (s[i] - s[last]) if along_path else float(np.linalg.norm(co[i] - co[last]))
+    return sel, d
+
+
+def shift_weights(cob, ts):
+    """Influence of Ctrl+T on each point (1 = moves fully)."""
+    if cob.nkpath.retime_direction == "AHEAD":
+        sel, d = _ahead_dist(cob, cob.nkpath.along_path)
+    else:
+        sel, d = _selected_and_dist(cob, cob.nkpath.along_path)
+    if ts.use_proportional_edit:
+        w = core.falloff_weight(d, ts.proportional_size, ts.proportional_edit_falloff)
+        w[~np.isfinite(d)] = 0.0
+        w[sel] = 1.0
+    else:
+        w = sel.astype(float)
+    return w
+
+
 class NKPATH_OT_retime(bpy.types.Operator):
     bl_idname = "nkpath.retime"
     bl_label = "Shift Points in Time"
@@ -46,14 +86,7 @@ class NKPATH_OT_retime(bpy.types.Operator):
                 and len(ob.data.splines) and ob.data.splines[0].type == "BEZIER")
 
     def _weights(self, context):
-        ts = context.scene.tool_settings
-        sel, d = _selected_and_dist(self.cob, self.cob.nkpath.along_path)
-        if ts.use_proportional_edit:
-            w = core.falloff_weight(d, ts.proportional_size, ts.proportional_edit_falloff)
-            w[sel] = 1.0
-        else:
-            w = sel.astype(float)
-        return w
+        return shift_weights(self.cob, context.scene.tool_settings)
 
     def _apply(self, context):
         s = self.cob.nkpath
@@ -73,6 +106,7 @@ class NKPATH_OT_retime(bpy.types.Operator):
         prop = (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if self.cob.nkpath.along_path else "")
                 if ts.use_proportional_edit else "")
         mode = "Ripple" if self.cob.nkpath.retime_mode == "RIPPLE" else "Local"
+        mode += ", ahead only" if self.cob.nkpath.retime_direction == "AHEAD" else ", both directions"
         context.area.header_text_set(f"Time shift: {self.delta:+.1f} frames{typed}   ({mode}){prop}"
                                      "   Ctrl: whole frames · Esc: cancel")
 
@@ -97,6 +131,8 @@ class NKPATH_OT_retime(bpy.types.Operator):
         s = self.cob.nkpath
         span = max(s.written_end - s.written_start, s.frame_end - s.frame_start, 10)
         self.px = span / max(context.area.width, 100)
+        global _running
+        _running = self.cob.name
         context.window_manager.modal_handler_add(self)
         self._header(context)
         return {"RUNNING_MODAL"}
@@ -132,14 +168,22 @@ class NKPATH_OT_retime(bpy.types.Operator):
             self._apply(context); self._header(context)
         elif event.type in {"LEFTMOUSE", "RET", "NUMPAD_ENTER"} and event.value == "PRESS":
             context.area.header_text_set(None)
+            self._end(context)
             return {"FINISHED"}
         elif event.type in {"RIGHTMOUSE", "ESC"} and event.value == "PRESS":
             self.sp.bezier_points.foreach_set("tilt", self.t0)
             self.cob.data.update_tag()
             path.sync(self.cob)
             context.area.header_text_set(None)
+            self._end(context)
             return {"CANCELLED"}
         return {"RUNNING_MODAL"}
+
+    def _end(self, context):
+        global _running
+        _running = None
+        for a in context.screen.areas:
+            a.tag_redraw()
 
     def execute(self, context):
         """Repetir / redo panel / chamada direta com delta."""

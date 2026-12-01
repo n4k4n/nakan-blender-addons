@@ -74,6 +74,10 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     edit_from_target: BoolProperty(name="Edit from Target", default=True,
                                    description=("Moving the object/bone by hand (Object or Pose Mode) edits the path: "
                                                 "the point on that frame moves, or a new point is made on that frame"))
+    retime_direction: EnumProperty(name="Direction", default="AHEAD", update=_resync, items=[
+        ("AHEAD", "Ahead", "Ctrl+T with proportional editing reaches only the points after the selected ones (in the direction of the curve)"),
+        ("BOTH", "Both Directions", "Ctrl+T with proportional editing reaches the points before and after the selected ones"),
+    ])
     along_path: BoolProperty(name="Along the Path", default=True, update=_along_changed,
                              description=("Proportional editing (Alt+S and Ctrl+T) reaches the neighbour points in "
                                           "order along the path, not the nearest points in space. Only on motion paths"))
@@ -717,6 +721,9 @@ class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
         else:
             _wrap(layout, context, "Only the selected points move (plus the proportional falloff). A neighbor moves only when bumped.")
         _proportional_row(layout, context)
+        row = layout.row(align=True)
+        row.label(text="Proportional reaches:")
+        layout.row().prop(s, "retime_direction", expand=True)
         layout.prop(s, "frames_per_degree")
         layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
 

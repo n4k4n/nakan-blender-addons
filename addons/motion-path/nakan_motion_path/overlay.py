@@ -74,6 +74,9 @@ def proportional_weights(context, cob):
     ts = context.scene.tool_settings
     if not ts.use_proportional_edit:
         return None
+    if retime._running == cob.name:          # Ctrl+T running: show its own influence
+        w = retime.shift_weights(cob, ts)
+        return w if w.any() else None
     sel, d = retime._selected_and_dist(cob, cob.nkpath.along_path)
     if not sel.any():
         return None
