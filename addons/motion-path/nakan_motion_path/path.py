@@ -774,24 +774,30 @@ def bake(cob, tol, merge):
         lo, hi = min(lo, s.written_start), max(hi, s.written_end)
     rot = None
     if s.follow_curve:
+        # the turn along the path and your own rotation become one: plain rotation keys, no helper
         tan = np.gradient(pos, axis=0)
         tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
         mats = follow_matrices(cob, tan, Dm)
-        if anim.follow_uses_delta(s.target, s.bone):
-            rvals = anim.matrices_to_values(mats, s.target.rotation_mode)
-            rfcs = lambda: anim.delta_fcurves(s.target, create=True)
+        own = anim.own_rotation_matrices(s.target, s.bone, full)
+        F = np.asarray(mats, float)[:, :3, :3]
+        if not s.bone and not anim.follow_uses_delta(s.target, s.bone):
+            final = np.einsum("fij,fjk->fik", own, F)    # object + Copy Rotation (Before, local): own @ turn
         else:
-            rvals = anim.matrices_to_values(mats, "QUATERNION")
-            h = anim.ensure_follow_helper(cob, s.target, s.bone)
-            rfcs = lambda: anim.rotation_fcurves(h, "", create=True)
-        rot = (rvals, core.smart_bake(rvals, ROT_TOL, merge), rfcs)
+            final = np.einsum("fij,fjk->fik", F, own)    # delta rotation, or a bone's Copy Rotation: turn @ own
+        mode = (s.target.pose.bones[s.bone] if s.bone else s.target).rotation_mode
+        rvals = anim.matrices_to_values(final, mode)
+        rot = (rvals, core.smart_bake(rvals, ROT_TOL, merge))
     global _busy
     _busy = True
     try:
         counts = anim.write_baked(s.target, s.bone, f0, fits, vals, (lo, hi))
         if rot is not None:
-            anim.write_baked(s.target, s.bone, f0, rot[1], rot[0], (lo, hi), fcs=rot[2]())
+            anim.remove_follow(cob, s.target, s.bone)
+            fcs = anim.rotation_fcurves(s.target, s.bone, create=True)
+            anim.write_baked(s.target, s.bone, f0, rot[1], rot[0], (lo, hi), fcs=fcs)
         s.linked = False
+        if rot is not None:
+            s.follow_curve = False          # the turn now lives in the rotation keys
     finally:
         _busy = False
     return counts

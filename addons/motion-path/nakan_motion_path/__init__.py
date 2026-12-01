@@ -457,7 +457,8 @@ class NKPATH_OT_bake(bpy.types.Operator):
     bl_idname = "nkpath.bake"
     bl_label = "Bake Animation"
     bl_description = ("Replace the one-key-per-frame animation with the fewest Bezier keys that follow the path. "
-                      "The curve stops driving and stays as a reference")
+                      "With Rotate Along Path on, the turn and your own rotation are baked together into the "
+                      "rotation keys (the helper and constraint go away). The curve stops driving and stays as a reference")
     bl_options = {"REGISTER", "UNDO"}
 
     tolerance: FloatProperty(name="Tolerance", default=0.002, min=0.00001, soft_max=0.1, precision=4, subtype="DISTANCE",

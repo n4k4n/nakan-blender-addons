@@ -422,6 +422,27 @@ def follow_matrices(ob, bone, tangents, up, forward_axis="Y", up_axis="Z", D=Non
     return out
 
 
+def own_rotation_matrices(ob, bone, frames):
+    """The target's own rotation (its keys, or its current value) as 3x3 matrices, one per frame."""
+    import mathutils
+    owner = ob.pose.bones[bone] if bone else ob
+    _dp, n, mode = rotation_channel(ob, bone)
+    fcs = rotation_fcurves(ob, bone)
+    attr = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(mode, "rotation_euler")
+    static = list(getattr(owner, attr))
+    out = np.empty((len(frames), 3, 3))
+    for i, f in enumerate(frames):
+        v = [fc.evaluate(float(f)) if fc is not None else static[c] for c, fc in enumerate(fcs)]
+        if mode == "QUATERNION":
+            M = mathutils.Quaternion(v).normalized().to_matrix()
+        elif mode == "AXIS_ANGLE":
+            M = mathutils.Matrix.Rotation(v[0], 3, mathutils.Vector(v[1:4]).normalized() if any(v[1:4]) else (0, 1, 0))
+        else:
+            M = mathutils.Euler(v, mode).to_matrix()
+        out[i] = np.array(M)
+    return out
+
+
 def matrices_to_values(mats, mode):
     """3x3 rotations → channel values for a rotation mode (continuous from frame to frame)."""
     import mathutils
