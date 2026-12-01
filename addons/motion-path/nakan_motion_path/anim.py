@@ -204,6 +204,7 @@ def write_location(ob, bone, frames, P_world, clear=None):
         kp.foreach_set("interpolation", all_it)
         hl = all_co.copy(); hr = all_co.copy()
         kp.foreach_set("handle_left", hl.ravel()); kp.foreach_set("handle_right", hr.ravel())
+        fc.hide = True          # one key per frame, written by the path: the Graph Editor shows Path Progress
         fc.update()
 
 
@@ -232,6 +233,7 @@ def restore_location(ob, bone, backup):
         s = src.fcurves.find(path, index=i) if src is not None else None
         d = dst[i]
         d.keyframe_points.clear()
+        d.hide = False
         if s is None or not len(s.keyframe_points):
             continue
         n = len(s.keyframe_points)
@@ -300,6 +302,7 @@ def write_baked(ob, bone, f0, fits, values, clear):
             for i, (_f, _kind, r) in zip(idx, [x for x in allk if x[1] == "old"]):
                 it[i], lt[i], rt[i] = r[3], r[4], r[5]
             kp.foreach_set("interpolation", it); kp.foreach_set("handle_left_type", lt); kp.foreach_set("handle_right_type", rt)
+        fc.hide = False
         fc.update()
         counts.append(len(new))
     return counts

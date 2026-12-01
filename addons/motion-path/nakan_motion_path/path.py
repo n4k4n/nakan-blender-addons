@@ -2,7 +2,7 @@
 import bpy
 import numpy as np
 
-from . import core, anim
+from . import core, anim, progress
 
 _busy = False
 
@@ -28,7 +28,8 @@ def read_curve(cob, with_tilt=False):
 
 def time_offsets(cob, tilt):
     """Ctrl+T (tilt) → deslocamento em frames (1° = Frames per Degree)."""
-    return np.degrees(np.asarray(tilt, float)) * float(cob.nkpath.frames_per_degree)
+    fpd = cob.nkpath.get("frames_per_degree", 1.0)      # setting of versions before 2.0
+    return np.degrees(np.asarray(tilt, float)) * float(fpd)
 
 
 def write_curve(cu, P, HL, HR, radii):
@@ -78,9 +79,7 @@ def adopt_curve(cob):
         notes.append("Closed curve opened (the last point repeats the first).")
     if len(cu.splines) > 1:
         notes.append("Only the first spline is used.")
-    r = np.clip(r, 0.05, None)
-    if np.allclose(r, r[0]):
-        r = np.ones_like(r)
+    r = np.ones_like(r)          # radius is not used for timing (Progress is)
     cu.dimensions = "3D"
     write_curve(cu, P, HL, HR, r)     # tilt starts at 0 (tilt = time shift)
     s = cob.nkpath
@@ -138,15 +137,86 @@ def ensure_frames(cob):
     return base
 
 
-def evaluate(cob):
-    """(frames, world positions per frame, frame at each vertex, tangents) or None."""
+def legacy_evaluate(cob):
+    """Timing of versions before 2.0 (point frames, radius easing, tilt time shifts). Only
+    used to turn an old path into Progress keys."""
     s = cob.nkpath
     data = read_curve(cob, with_tilt=True)
     if data is None:
         return None
     P, HL, HR, r, t = data
-    return core.timing(P, HL, HR, r, s.frame_start, s.frame_end, time_offsets(cob, t), s.retime_mode == "RIPPLE",
+    return core.timing(P, HL, HR, r, s.frame_start, s.frame_end, time_offsets(cob, t), False,
                        base=stored_frames(cob, len(P)))
+
+
+def evaluate(cob):
+    """(frames, world positions per frame, frame at each point (nan = never reached),
+    tangents) from the target's Progress curve, or None."""
+    s = cob.nkpath
+    fc = progress.fcurve(s.target, s.bone) if s.target is not None else None
+    rng = progress.key_range(fc)
+    pts = progress.local_points(cob)
+    if rng is None or pts is None:
+        return None
+    A = progress.Arc(*pts)
+    f0, f1 = int(np.floor(rng[0] + 1e-6)), int(np.ceil(rng[1] - 1e-6))
+    frames = np.arange(f0, max(f1, f0) + 1)
+    pct = progress.values(fc, frames)
+    M = np.array(cob.matrix_world)
+    pos = A.at_pct(pct) @ M[:3, :3].T + M[:3, 3]
+    # frame where the progress first reaches each point
+    t = np.unique(np.r_[np.arange(f0, f1, 0.1), float(f1)]) if f1 > f0 else np.array([float(f0)])
+    v = progress.values(fc, t)
+    D = np.full(A.K, np.nan)
+    for k, pv in enumerate(A.vertex_pct()):
+        d = v - pv
+        hit = np.nonzero(np.abs(d) < 1e-6)[0]
+        cross = np.nonzero(d[:-1] * d[1:] < 0)[0]
+        i = min(hit[0] if len(hit) else 10 ** 9, cross[0] if len(cross) else 10 ** 9)
+        if i == 10 ** 9:
+            continue
+        if len(hit) and hit[0] == i:
+            D[k] = t[i]
+        else:
+            D[k] = t[i] + (t[i + 1] - t[i]) * (pv - v[i]) / (v[i + 1] - v[i])
+    tan = np.gradient(pos, axis=0) if len(pos) > 1 else np.zeros_like(pos)
+    tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
+    return frames, pos, D, tan
+
+
+def ensure_progress(cob):
+    """The target gets its Progress curve the first time: from the old timing for paths made
+    before 2.0, otherwise 0 → 100 % over the frame range."""
+    s = cob.nkpath
+    ob, bone = s.target, s.bone
+    fc = progress.fcurve(ob, bone)
+    if fc is not None and len(fc.keyframe_points):
+        progress.ensure_prop(ob, bone)
+        return fc
+    sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
+    legacy = stored_frames(cob) is not None
+    if sp is not None and not legacy:
+        n = len(sp.bezier_points)
+        r = np.empty(n); sp.bezier_points.foreach_get("radius", r)
+        t = np.empty(n); sp.bezier_points.foreach_get("tilt", t)
+        legacy = not (np.allclose(r, 1.0) and np.allclose(t, 0.0))
+    res = legacy_evaluate(cob) if legacy else None
+    d = read_curve(cob)
+    if res is not None and d is not None:
+        frames, pos, _vf, _t = res
+        A = progress.Arc(*d[:3])
+        progress.set_from_samples(ob, bone, frames, A.project_sequence(pos), tol=1.0)
+    else:
+        f0, f1 = int(s.frame_start), int(max(s.frame_end, s.frame_start + 1))
+        fc = progress.fcurve(ob, bone, create=True)
+        progress.set_keys(fc, [(f0, 0.0), (f1, 100.0)])
+    if sp is not None:
+        n = len(sp.bezier_points)
+        sp.bezier_points.foreach_set("radius", np.ones(n))
+        sp.bezier_points.foreach_set("tilt", np.zeros(n))
+    clear_frames(cob)
+    progress.store_shape(cob)
+    return progress.fcurve(ob, bone)
 
 
 def parent_matches(cob, ob, bone):
@@ -197,6 +267,7 @@ def can_drive(cob):
 
 
 _sig = {}
+_psig = {}
 
 
 def signature(cob):
@@ -206,43 +277,43 @@ def signature(cob):
              str((cob.parent.name if cob.parent else "", cob.parent_bone)).encode()]
     if sp is not None:
         n = len(sp.bezier_points)
-        for key, k in (("co", 3), ("handle_left", 3), ("handle_right", 3), ("radius", 1), ("tilt", 1)):
+        for key, k in (("co", 3), ("handle_left", 3), ("handle_right", 3)):
             a = np.empty(n * k); sp.bezier_points.foreach_get(key, a); parts.append(a.tobytes())
     return hash(b"|".join(parts))
 
 
+def progress_signature(cob):
+    s = cob.nkpath
+    return progress.signature(progress.fcurve(s.target, s.bone)) if s.target is not None else None
+
+
 def sync(cob):
-    """Rewrite the target's location keys from the curve."""
+    """Rewrite the target's location keys from the curve and its Progress."""
     global _busy
     if not can_drive(cob):
         return False
-    if stored_frames(cob) is None:
-        _busy = True
-        try:
-            ensure_frames(cob)
-        finally:
-            _busy = False
-    res = evaluate(cob)
-    if res is None:
-        return False
-    frames, pos, _vf, _tan = res
     s = cob.nkpath
     _busy = True
     try:
-        # limpa também o que foi escrito antes (a faixa muda quando os vértices andam no tempo)
+        ensure_progress(cob)
+        progress.remap(cob, s.target, s.bone)
+        res = evaluate(cob)
+        if res is None:
+            return False
+        frames, pos, D, _tan = res
         lo = int(frames[0]); hi = int(frames[-1])
         if s.written_end > s.written_start:
             lo = min(lo, s.written_start); hi = max(hi, s.written_end)
         anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
+        if (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
+            s.frame_start, s.frame_end = int(frames[0]), int(frames[-1])
+        progress.update_markers(cob, D)
         _sig[cob.name] = signature(cob)
-        _snapshot(cob)
+        _psig[cob.name] = progress_signature(cob)
     finally:
         _busy = False
     return True
-
-
-_snap = {}
 
 
 def _local_points(cob):
@@ -259,122 +330,8 @@ def _local_points(cob):
 
 
 def _snapshot(cob):
-    """Remember where each point is and its frame (without time shifts)."""
-    d = _local_points(cob)
-    if d is None or len(d[1]) < 2:
-        _snap.pop(cob.name, None)
-        return
-    _sp, P, HL, HR, r = d
-    s = cob.nkpath
-    base = stored_frames(cob, len(P))
-    if base is None:
-        base, _ = core.vertex_times(P, HL, HR, r, s.frame_start, s.frame_end, None)
-    _snap[cob.name] = (P.copy(), np.asarray(base, float).copy())
-
-
-def keep_frames_after_delete(cob):
-    """Adding or deleting points must not move the others in time: the points that were
-    already there keep their frames, a new point between two others lands where it falls
-    on that stretch. Deleting an end point moves the start or end of the animation to the
-    frame of the new end point; extruding past an end makes it longer at the same speed.
-    The radii (your easing) are not touched."""
-    old = _snap.get(cob.name)
-    d = _local_points(cob)
-    if old is None or d is None:
-        return False
-    sp, P, HL, HR, r = d
-    oP, obase = old
-    n = len(P)
-    if n == len(oP) or n < 2:
-        return False
-    target = np.full(n, np.nan)
-    j, matched = 0, 0
-    kept = np.zeros(n, bool)
-    for i in range(n):
-        k = j
-        while k < len(oP) and np.linalg.norm(oP[k] - P[i]) > 1e-5:
-            k += 1
-        if k < len(oP):
-            target[i] = obase[k]; j = k + 1; matched += 1; kept[i] = True
-    if matched < min(n, len(oP)) - 1 or matched < 2:
-        return False              # the points moved too: not an add/delete, leave it alone
-    ki = np.nonzero(kept)[0]
-    Wv = core.vertex_w(P, HL, HR, np.ones(n))     # where each point sits along the path
-    # new points between two kept ones: where they fall on that stretch
-    for a, b in zip(ki[:-1], ki[1:]):
-        for i in range(a + 1, b):
-            f = (Wv[i] - Wv[a]) / max(Wv[b] - Wv[a], 1e-12)
-            target[i] = target[a] + f * (target[b] - target[a])
-    # past the ends (extrude): the animation grows at the speed of the end stretch
-    L = core.segment_lengths(P, HL, HR)
-    a, b = ki[-2], ki[-1]
-    v_end = L[a:b].sum() / max(target[b] - target[a], 1e-6)
-    for i in range(b + 1, n):
-        target[i] = target[i - 1] + max(L[i - 1] / max(v_end, 1e-9), 1.0)
-    a, b = ki[0], ki[1]
-    v_start = L[a:b].sum() / max(target[b] - target[a], 1e-6)
-    for i in range(a - 1, -1, -1):
-        target[i] = target[i + 1] - max(L[i] / max(v_start, 1e-9), 1.0)
-    if np.isnan(target).any() or (np.diff(target) <= 0).any():
-        return False
-    s = cob.nkpath
-    global _busy
-    _busy = True
-    try:
-        start, end = int(round(target[0])), int(round(target[-1]))
-        if end > start and (start, end) != (s.frame_start, s.frame_end):
-            s.frame_start, s.frame_end = start, end
-        target[0], target[-1] = s.frame_start, s.frame_end
-        set_frames(cob, target)
-    finally:
-        _busy = False
-    return True
-
-
-_topo = {}
-
-
-def fix_topology(cob):
-    """Ripple: vértice novo (subdividir/extrudar) não traz deslocamento de tempo (senão
-    somaria de novo); o deslocamento de um vértice apagado passa para o seguinte.
-    Assim adicionar ou apagar pontos não muda o timing do resto."""
-    global _busy
-    sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
-    if sp is None:
-        return
-    n = len(sp.bezier_points)
-    co = np.empty(n * 3); sp.bezier_points.foreach_get("co", co); co = co.reshape(-1, 3)
-    tl = np.empty(n); sp.bezier_points.foreach_get("tilt", tl)
-    old = _topo.get(cob.name)
-    _topo[cob.name] = (co.copy(), tl.copy())
-    if old is None or len(old[0]) == n or cob.nkpath.retime_mode != "RIPPLE":
-        return
-    oco, otl = old
-    # casar por posição (pontos que não foram mexidos continuam no mesmo lugar)
-    match_new = np.full(n, -1)
-    used = np.zeros(len(oco), bool)
-    for i in range(n):
-        d = np.linalg.norm(oco - co[i], axis=1)
-        d[used] = np.inf
-        j = int(np.argmin(d)) if len(d) else -1
-        if j >= 0 and d[j] < 1e-5:
-            match_new[i] = j; used[j] = True
-    new_tl = tl.copy()
-    for i in range(n):
-        if match_new[i] < 0:
-            new_tl[i] = 0.0
-    # apagados: o deslocamento deles vai para o próximo ponto que sobrou
-    for j in np.nonzero(~used)[0]:
-        nxt = [i for i in range(n) if match_new[i] > j]
-        if nxt:
-            new_tl[nxt[0]] += otl[j]
-    if not np.allclose(new_tl, tl):
-        _busy = True
-        try:
-            sp.bezier_points.foreach_set("tilt", new_tl)
-        finally:
-            _busy = False
-        _topo[cob.name] = (co.copy(), new_tl.copy())
+    """Kept for older install scripts: remember the curve as it is now."""
+    progress.store_shape(cob)
 
 
 def path_objects():
@@ -384,37 +341,45 @@ def path_objects():
             yield ob
 
 
-_edit = {"on": False, "prev": False, "name": ""}
+_pval = {}
 
 
-def track_edit_mode():
-    """While a motion path is in Edit Mode, Blender's Connected Only follows the path's
-    Along the Path option (so Alt+S reaches neighbours in order). Leaving Edit Mode puts
-    the previous setting back, so other curves and meshes are not affected."""
+def _preview(cob, scene):
+    """The Progress slider was changed without a key: show the target there (until the
+    frame changes or you key it)."""
+    s = cob.nkpath
+    o = progress.owner(s.target, s.bone)
+    fc = progress.fcurve(s.target, s.bone)
+    if o is None or fc is None or progress.PROP not in o:
+        return False
+    val = float(o[progress.PROP])
+    last = _pval.get(cob.name)
+    _pval[cob.name] = val
+    if last is None or abs(val - last) < 1e-6:          # not touched by you (only animation)
+        return False
+    if abs(val - fc.evaluate(scene.frame_current)) < 1e-4:
+        return False
+    pts = progress.local_points(cob)
+    if pts is None:
+        return True
+    M = np.array(cob.matrix_world)
+    pw = progress.Arc(*pts).at_pct([val]) @ M[:3, :3].T + M[:3, 3]
+    loc = anim.world_to_local(s.target, s.bone, pw)[0]
+    global _busy
+    _busy = True
     try:
-        ctx = bpy.context
-        ob = ctx.active_object
-        ts = ctx.scene.tool_settings
-        editing = (ob is not None and ob.type == "CURVE" and ob.nkpath.is_path and ctx.mode == "EDIT_CURVE")
-    except (AttributeError, ReferenceError):
-        return
-    if editing and not _edit["on"]:
-        _edit.update(on=True, prev=ts.use_proportional_connected, name=ob.name)
-        if ob.name not in _snap:
-            _snapshot(ob)
-        if ts.use_proportional_connected != ob.nkpath.along_path:
-            ts.use_proportional_connected = ob.nkpath.along_path
-    elif not editing and _edit["on"]:
-        _edit["on"] = False
-        if ts.use_proportional_connected != _edit["prev"]:
-            ts.use_proportional_connected = _edit["prev"]
+        tgt = s.target.pose.bones[s.bone] if s.bone else s.target
+        if np.abs(np.array(tgt.location) - loc).max() > 1e-6:
+            tgt.location = loc
+    finally:
+        _busy = False
+    return True
 
 
 def on_depsgraph_update(scene, depsgraph):
-    """Live: editing the curve (or moving it) rewrites the animation."""
+    """Live: editing the curve, its Progress curve, or moving the target by hand."""
     if _busy:
         return
-    track_edit_mode()
     changed_curves = set()
     changed_objects = set()
     for u in depsgraph.updates:
@@ -423,8 +388,6 @@ def on_depsgraph_update(scene, depsgraph):
             changed_curves.add(idd.name)
         elif isinstance(idd, bpy.types.Object) and (u.is_updated_geometry or u.is_updated_transform):
             changed_objects.add(idd.name)
-    if not changed_curves and not changed_objects:
-        return
     try:
         mode = bpy.context.mode
         playing = bpy.context.screen is not None and bpy.context.screen.is_animation_playing
@@ -432,12 +395,20 @@ def on_depsgraph_update(scene, depsgraph):
         mode, playing = "", False
     for cob in path_objects():
         s = cob.nkpath
-        if not s.live or not s.linked:
+        if not s.live or not s.linked or not can_drive(cob):
             continue
+        try:
+            # the Progress curve was edited (Graph Editor, a new key, ...)
+            if _psig.get(cob.name) != progress_signature(cob):
+                sync(cob)
+                continue
+            if not playing and s.target.name in changed_objects and _preview(cob, scene):
+                continue
+        except Exception as e:
+            print("Motion Path: progress update failed:", e)
         # two-way: the object/bone was moved by hand (Object or Pose Mode)
-        if (s.edit_from_target and not playing and mode in {"OBJECT", "POSE"} and s.target is not None
-                and s.target.name in changed_objects and cob.data.name not in changed_curves
-                and can_drive(cob)):
+        if (s.edit_from_target and not playing and mode in {"OBJECT", "POSE"}
+                and s.target.name in changed_objects and cob.data.name not in changed_curves):
             try:
                 if edit_from_target(cob, scene):
                     continue
@@ -447,11 +418,11 @@ def on_depsgraph_update(scene, depsgraph):
             # a curve that only moved with its parent (playback, posing the parent) is skipped
             if _sig.get(cob.name) == signature(cob):
                 continue
-            keep_frames_after_delete(cob)
             sync(cob)
 
 
-def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow=False, frames=None):
+def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow=False, frames=None,
+                       pct=None):
     scene = context.scene
     name = f"Path {anim.label(ob, bone)}"
     cu = bpy.data.curves.new(name, "CURVE")
@@ -476,6 +447,14 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
         attach_to_parent(cob, ob, bone)
     if linked:
         s.rough_action = anim.backup_action(ob)
+        fc = progress.fcurve(ob, bone, create=True)
+        if pct is not None and isinstance(pct, list):
+            progress.set_keys(fc, pct)
+        elif pct is not None:
+            progress.set_from_samples(ob, bone, np.arange(int(start), int(start) + len(pct)), pct, tol=0.4)
+        else:
+            progress.set_keys(fc, [(int(start), 0.0), (int(end), 100.0)])
+        progress.store_shape(cob)
         sync(cob)
     return cob
 
@@ -568,8 +547,14 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
             break
         j = max(cands, key=lambda j: idx[j + 1] - idx[j])
         idx = sorted(set(idx + [(idx[j] + idx[j + 1]) // 2]))
-    cob = _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, key_times, follow,
-                             frames=key_times)
+    pct = None
+    if linked and not exact:
+        # one Progress key per pose, at its point: the timing of your poses, easy to edit
+        pct = list(zip(key_times, progress.Arc(P, HL, HR).vertex_pct()))
+    elif linked:
+        pct = progress.Arc(P, HL, HR).project_sequence(samples)
+    cob = _make_curve_object(context, ob, bone, P, HL, HR, np.ones(len(P)), start, end, linked, key_times, follow,
+                             pct=pct)
     return cob, linked, len(P)
 
 
@@ -587,7 +572,8 @@ def bake(cob, tol, merge):
     pos = np.array([np.interp(full, frames, pos[:, i]) for i in range(3)]).T
     vals = anim.world_to_local(s.target, s.bone, pos)
     # tolerance is a distance: split it over the three channels
-    corners = core.path_corners(pos, np.asarray(vf, float) - f0)
+    vf = np.asarray(vf, float)
+    corners = core.path_corners(pos, vf[np.isfinite(vf)] - f0)
     fits = core.smart_bake(vals, tol / np.sqrt(3.0), merge, forced_corners=corners)
     lo, hi = int(full[0]), int(full[-1])
     if s.written_end > s.written_start:
@@ -604,7 +590,7 @@ def bake(cob, tol, merge):
 
 def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_handles=True, keep_points=False):
     """Make the path flow: points move toward their neighbours and the handles get round.
-    Every point keeps passing on its frame (radii are refit) and Ctrl+T shifts are kept."""
+    Every point keeps passing on its frame (the Progress keys follow the points)."""
     sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
     if sp is None or len(sp.bezier_points) < 3:
         return 0
@@ -616,8 +602,7 @@ def smooth_path(cob, strength=0.5, iterations=4, only_selected=False, round_hand
     r = get("radius", 1)
     sel = np.array([p.select_control_point for p in bp], bool)
     movable = sel if (only_selected and sel[1:-1].any()) else None
-    # every point keeps its frame (stored on the path); the radii (easing) stay as they are
-    ensure_frames(cob)
+    # every point keeps its frame: the Progress keys follow the points (progress.remap)
     if keep_points:
         P2 = P
         HLn, HRn = core.natural_handles(P)
@@ -705,7 +690,8 @@ def edit_from_target(cob, scene):
     """You moved the object/bone at this frame: the path follows. A point already on this
     frame moves there; otherwise a new point is made on this frame (the curve is split
     exactly where the object is at that frame, so the rest keeps its shape) and moved to
-    where you put it. Before the first / after the last point the path grows."""
+    where you put it. Before the first / after the last point the path grows. The Progress
+    curve gets a key on this frame at the point's %, the other keys keep their places."""
     s = cob.nkpath
     ob, bone = s.target, s.bone
     f = int(scene.frame_current)
@@ -717,57 +703,49 @@ def edit_from_target(cob, scene):
         return False
     sp, P, HL, HR, R = d
     n = len(P)
-    T = np.empty(n); sp.bezier_points.foreach_get("tilt", T)
-    base = ensure_frames(cob)
-    if base is None:
+    fc = progress.fcurve(ob, bone)
+    res = evaluate(cob)
+    if fc is None or res is None:
         return False
-    # where the hand-set location is, in the curve's own space
-    q = loc                        # the drive matrix takes the location values (+delta for objects)
+    progress.remap(cob, ob, bone)          # the keys match the curve as it is now
+    q = loc
     if not bone:
         q = loc + np.array(ob.delta_location)
     world = np.asarray(anim.drive_matrix(ob, bone), float)
     pw = world[:3, :3] @ q + world[:3, 3]
     Minv = np.linalg.inv(np.array(cob.matrix_world))
     pl = Minv[:3, :3] @ pw + Minv[:3, 3]
-    res = evaluate(cob)
-    if res is None:
-        return False
     frames, _pos, D, _t = res
+    ones = lambda m: np.ones(m)
+    zeros = lambda m: np.zeros(m)
     global _busy
     _busy = True
     try:
-        hit = np.nonzero(np.abs(np.asarray(D) - f) < 0.5)[0]
+        hit = np.nonzero(np.abs(np.nan_to_num(np.asarray(D), nan=-1e9) - f) < 0.5)[0]
         if len(hit):
             k = int(hit[0])
-            dv = pl - P[k]
-            P[k] += dv; HL[k] += dv; HR[k] += dv
-            sp.bezier_points.foreach_set("co", P.ravel())
-            sp.bezier_points.foreach_set("handle_left", HL.ravel())
-            sp.bezier_points.foreach_set("handle_right", HR.ravel())
-            cob.data.update_tag()
-        elif f > D[-1] or f < D[0]:
-            end = f > D[-1]
+        elif f > frames[-1] or f < frames[0]:
+            end = f > frames[-1]
             k = n - 1 if end else 0
             dirv = (pl - P[k]) / 3.0
             hl, hr = (pl - dirv, pl + dirv) if end else (pl + dirv, pl - dirv)
             if end:
                 P = np.vstack([P, pl]); HL = np.vstack([HL, hl]); HR = np.vstack([HR, hr])
-                R = np.r_[R, 1.0]; T = np.r_[T, 0.0]; base = np.r_[base, float(f)]
+                k = n
             else:
                 P = np.vstack([pl, P]); HL = np.vstack([hl, HL]); HR = np.vstack([hr, HR])
-                R = np.r_[1.0, R]; T = np.r_[0.0, T]; base = np.r_[float(f), base]
-            _rebuild_spline(cob, P, HL, HR, R, T)
-            if end:
-                s.frame_end = f
-            else:
-                s.frame_start = f
-            set_frames(cob, base)
+                k = 0
+            _rebuild_spline(cob, P, HL, HR, ones(n + 1), zeros(n + 1))
+            progress.remap(cob, ob, bone)              # the old part kept its shape: keys stay
+            progress.set_key(fc, f, 100.0 if end else 0.0)
+            P = None
         else:
-            k = int(np.searchsorted(np.asarray(D), f) - 1)
-            k = min(max(k, 0), n - 2)
             # split the stretch exactly where the object is at frame f (de Casteljau)
-            qw = _pos[int(f - frames[0])]
-            ql = Minv[:3, :3] @ qw + Minv[:3, 3]
+            pct_f = float(progress.values(fc, [f])[0])
+            A = progress.Arc(P, HL, HR)
+            ql = A.at_pct([pct_f])[0]
+            v = float(A.to_v([pct_f])[0])
+            k = int(min(max(np.floor(v), 0), n - 2))
             ts = np.linspace(0.0, 1.0, 241)
             b0 = (1 - ts) ** 3; b1 = 3 * (1 - ts) ** 2 * ts; b2 = 3 * (1 - ts) * ts ** 2; b3 = ts ** 3
             curve = b0[:, None] * P[k] + b1[:, None] * HR[k] + b2[:, None] * HL[k + 1] + b3[:, None] * P[k + 1]
@@ -777,21 +755,26 @@ def edit_from_target(cob, scene):
             ab, bc, cd = lerp(P[k], HR[k]), lerp(HR[k], HL[k + 1]), lerp(HL[k + 1], P[k + 1])
             abc, bcd = lerp(ab, bc), lerp(bc, cd)
             m = lerp(abc, bcd)
-            dv = pl - m
             HR[k] = ab; HL[k + 1] = cd
-            P = np.insert(P, k + 1, m + dv, axis=0)
-            HL = np.insert(HL, k + 1, abc + dv, axis=0)
-            HR = np.insert(HR, k + 1, bcd + dv, axis=0)
-            R = np.insert(R, k + 1, 1.0)
-            T = np.insert(T, k + 1, 0.0)
-            nb = float(f)
-            if not base[k] < nb < base[k + 1]:
-                nb = 0.5 * (base[k] + base[k + 1])
-            base = np.insert(base, k + 1, nb)
-            _rebuild_spline(cob, P, HL, HR, R, T)
-            set_frames(cob, base)
+            P = np.insert(P, k + 1, m, axis=0)
+            HL = np.insert(HL, k + 1, abc, axis=0)
+            HR = np.insert(HR, k + 1, bcd, axis=0)
+            _rebuild_spline(cob, P, HL, HR, ones(n + 1), zeros(n + 1))
+            progress.remap(cob, ob, bone)              # same shape, one more point: keys stay
+            k = k + 1
+        if P is not None:
+            # move point k to where you put the target (its handles go along)
+            dv = pl - P[k]
+            P[k] += dv; HL[k] += dv; HR[k] += dv
+            sp = cob.data.splines[0]
+            sp.bezier_points.foreach_set("co", P.ravel())
+            sp.bezier_points.foreach_set("handle_left", HL.ravel())
+            sp.bezier_points.foreach_set("handle_right", HR.ravel())
+            cob.data.update_tag()
+            progress.remap(cob, ob, bone)              # the keys keep their places between points
+            A = progress.Arc(P, HL, HR)
+            progress.set_key(fc, f, A.vertex_pct()[k])
     finally:
         _busy = False
     sync(cob)
-    _snapshot(cob)
     return True

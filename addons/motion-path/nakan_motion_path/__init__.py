@@ -2,16 +2,16 @@
 
 Make a rough position animation, click Create Motion Path, and get a smooth Bezier
 curve through your poses. Edit its points and handles in Edit Mode and the animation
-follows. Alt+S (point radius) controls easing: a bigger radius makes the object
-slow down near that point, the rest speeds up, and the total duration stays the same.
-Targets with a parent get a trace-only curve (spline from movement).
+follows. The timing is one animatable property on the object or bone, Path Progress
+(0–100 % along the path, like Trim Paths in After Effects): edit its curve in the Graph
+Editor. Mark points to see in the Graph Editor when the target passes them.
 """
 import bpy
 import numpy as np
-from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty,
-                       StringProperty)
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
+                       IntProperty, PointerProperty, StringProperty)
 
-from . import easing, anim, core, path, overlay, retime
+from . import anim, core, path, overlay, progress
 
 
 def _resync(self, context):
@@ -22,22 +22,29 @@ def _resync(self, context):
         path.sync(ob)
 
 
-def _along_changed(self, context):
-    ob = self.id_data
-    if context.mode == "EDIT_CURVE" and context.active_object == ob:
-        context.scene.tool_settings.use_proportional_connected = self.along_path
-
-
 def _frames_changed(self, context):
-    if self.frame_end <= self.frame_start or path._busy:
+    """New Start/End: the Progress keys are stretched into the new range."""
+    if self.frame_end <= self.frame_start or path._busy or not self.is_path:
         return
-    ob = self.id_data
-    f = path.stored_frames(ob)
-    if f is not None and len(f) >= 2 and f[-1] > f[0]:
-        # stretch the points' frames into the new range, keeping their spacing
-        new = self.frame_start + (f - f[0]) / (f[-1] - f[0]) * (self.frame_end - self.frame_start)
-        path.set_frames(ob, new)
+    fc = progress.fcurve(self.target, self.bone)
+    rng = progress.key_range(fc)
+    if rng is not None and rng[1] > rng[0]:
+        progress.stretch(fc, rng, (self.frame_start, self.frame_end))
     _resync(self, context)
+
+
+def _mark_changed(self, context):
+    ob = self.id_data
+    if isinstance(ob, bpy.types.Object) and ob.nkpath.is_path and path.can_drive(ob):
+        path.sync(ob)
+
+
+class NKPATH_Mark(bpy.types.PropertyGroup):
+    name: StringProperty(name="Name", default="Mark", update=_mark_changed)
+    color: FloatVectorProperty(name="Color", subtype="COLOR", size=4, min=0.0, max=1.0,
+                               default=(1.0, 0.75, 0.2, 1.0))
+    vertex: IntProperty(name="Point", default=0)
+    marker: StringProperty(default="")
 
 
 class NKPATH_Settings(bpy.types.PropertyGroup):
@@ -45,9 +52,9 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     target: PointerProperty(type=bpy.types.Object, name="Target")
     bone: StringProperty(name="Bone")
     frame_start: IntProperty(name="Start", default=1, update=_frames_changed,
-                             description="Frame where the motion starts at the first point")
+                             description="First Progress key. Changing it stretches the timing")
     frame_end: IntProperty(name="End", default=100, update=_frames_changed,
-                           description="Frame where the motion reaches the last point")
+                           description="Last Progress key. Changing it stretches the timing")
     linked: BoolProperty(name="Linked", default=False,
                          description="The curve drives the target's location animation")
     live: BoolProperty(name="Live Update", default=True, update=_resync,
@@ -55,12 +62,6 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     show_frames: BoolProperty(name="Show Frames", default=True,
                               description="Draw a dot per frame along the curve and the frame at each point")
     rough_action: PointerProperty(type=bpy.types.Action, name="Rough Animation")
-    retime_mode: EnumProperty(name="Time Shift", default="LOCAL", update=_resync, items=[
-        ("RIPPLE", "Ripple", "The points after the ones you shift move by the same amount"),
-        ("LOCAL", "Local", "Only the selected points move (and their proportional falloff). Neighbors move only when bumped"),
-    ])
-    frames_per_degree: FloatProperty(name="Frames per 1°", default=1.0, min=0.01, soft_max=10.0, update=_resync,
-                                     description="Ctrl+T: how many frames one degree of tilt shifts a point")
     space: EnumProperty(name="Space", default="WORLD", items=[
         ("WORLD", "World", "The curve is in world space"),
         ("PARENT", "Parent", "The curve hangs from the target's parent and moves with it"),
@@ -74,12 +75,11 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     edit_from_target: BoolProperty(name="Edit from Target", default=True,
                                    description=("Moving the object/bone by hand (Object or Pose Mode) edits the path: "
                                                 "the point on that frame moves, or a new point is made on that frame"))
-    along_path: BoolProperty(name="Along the Path", default=True, update=_along_changed,
-                             description=("Proportional editing (Alt+S and Ctrl+T) reaches the neighbour points in "
-                                          "order along the path, not the nearest points in space. Only on motion paths"))
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
+    marks: CollectionProperty(type=NKPATH_Mark)
+    mark_index: IntProperty(default=0)
 
 
 # ------------------------------------------------------------------ operators
@@ -176,121 +176,156 @@ class NKPATH_OT_update(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _driving_path(context):
+    c = _active_path(context)
+    return c if c is not None and path.can_drive(c) else None
+
+
 class NKPATH_OT_even_speed(bpy.types.Operator):
     bl_idname = "nkpath.even_speed"
     bl_label = "Even Speed"
-    bl_description = "Constant speed along the whole path: every radius back to 1, time shifts cleared, and the points' frames spread by length"
+    bl_description = "Constant speed along the whole path: Progress goes in a straight line from 0 to 100 % between its first and last key"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
-        return _active_path(context) is not None
+        return _driving_path(context) is not None
 
     def execute(self, context):
-        c = _active_path(context)
-        sp = c.data.splines[0]
-        sp.bezier_points.foreach_set("radius", np.ones(len(sp.bezier_points)))
-        sp.bezier_points.foreach_set("tilt", np.zeros(len(sp.bezier_points)))
-        path.clear_frames(c)          # frames follow the length again: constant speed
-        c.data.update_tag()
-        path.ensure_frames(c)
+        c = _driving_path(context)
+        s = c.nkpath
+        fc = progress.fcurve(s.target, s.bone, create=True)
+        rng = progress.key_range(fc) or (s.frame_start, s.frame_end)
+        progress.set_keys(fc, [(rng[0], 0.0), (max(rng[1], rng[0] + 1), 100.0)], "LINEAR")
         path.sync(c)
-        return {"FINISHED"}
-
-
-class NKPATH_OT_smooth_easing(bpy.types.Operator):
-    bl_idname = "nkpath.smooth_easing"
-    bl_label = "Smooth Easing"
-    bl_description = ("Recalculate the radii so the speed flows through the points without jumps and the radii "
-                      "change gently. Every point keeps its frame. In Edit Mode with points selected, only those")
-    bl_options = {"REGISTER", "UNDO"}
-
-    strength: FloatProperty(name="Even Radii", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
-                            description="0 = the smoothest speed only; higher also keeps the radii similar from point to point (easier to tweak by hand)")
-
-    @classmethod
-    def poll(cls, context):
-        return _active_path(context) is not None
-
-    def execute(self, context):
-        c = _active_path(context)
-        sp = c.data.splines[0]
-        bp = sp.bezier_points
-        n = len(bp)
-        if n < 3:
-            self.report({"WARNING"}, "The path needs at least 3 points.")
-            return {"CANCELLED"}
-        frames = path.ensure_frames(c)
-        get = lambda key: (lambda a: (bp.foreach_get(key, a), a.reshape(-1, 3))[1])(np.empty(n * 3))
-        P, HL, HR = get("co"), get("handle_left"), get("handle_right")
-        r = np.empty(n); bp.foreach_get("radius", r)
-        sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
-        movable = sel if (context.mode == "EDIT_CURVE" and sel.any()) else None
-        t = np.empty(n); bp.foreach_get("tilt", t)
-        off = path.time_offsets(c, t)
-        before = core.easing_roughness(P, HL, HR, frames, r, off)
-        r2 = core.smooth_easing(P, HL, HR, frames, r, self.strength, movable, off)
-        bp.foreach_set("radius", r2)
-        c.data.update_tag()
-        path.sync(c)
-        after = core.easing_roughness(P, HL, HR, frames, r2, off)
-        pct = 100.0 * (1 - after / before) if before > 0 else 0.0
-        self.report({"INFO"}, f"Easing smoothed: {pct:.0f}% less speed change frame to frame. Frames kept.")
-        return {"FINISHED"}
-
-
-class NKPATH_OT_reset_easing(bpy.types.Operator):
-    bl_idname = "nkpath.reset_easing"
-    bl_label = "Reset Easing"
-    bl_description = ("Radius back to 1 (natural flow through the point). In Edit Mode with points selected, only "
-                      "those; otherwise the whole path. Frames are kept")
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return _active_path(context) is not None
-
-    def execute(self, context):
-        c = _active_path(context)
-        bp = c.data.splines[0].bezier_points
-        n = len(bp)
-        path.ensure_frames(c)
-        r = np.empty(n); bp.foreach_get("radius", r)
-        sel = np.zeros(n, bool); bp.foreach_get("select_control_point", sel)
-        mask = sel if (context.mode == "EDIT_CURVE" and sel.any()) else np.ones(n, bool)
-        bp.foreach_set("radius", np.where(mask, 1.0, r))
-        c.data.update_tag()
-        path.sync(c)
-        self.report({"INFO"}, f"Easing reset on {int(mask.sum())} points.")
         return {"FINISHED"}
 
 
 class NKPATH_OT_match_timing(bpy.types.Operator):
     bl_idname = "nkpath.match_timing"
     bl_label = "Match Pose Timing"
-    bl_description = ("Put every point back on the frame of your original pose, with natural easing (radius 1). "
+    bl_description = ("A Progress key on the frame of each original pose, at its point. "
                       "Works while the curve has the same number of points it was created with")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
-        c = _active_path(context)
+        c = _driving_path(context)
         if c is None or not c.nkpath.key_times:
             return False
         return len(c.nkpath.key_times.split(",")) == len(c.data.splines[0].bezier_points)
 
     def execute(self, context):
-        c = _active_path(context)
-        data = path.read_curve(c)
-        P, HL, HR, _r = data
-        kt = [float(x) for x in c.nkpath.key_times.split(",")]
-        r = np.ones(len(kt))
-        c.data.splines[0].bezier_points.foreach_set("radius", r)
-        c.data.splines[0].bezier_points.foreach_set("tilt", np.zeros(len(r)))
-        c.nkpath.frame_start, c.nkpath.frame_end = int(kt[0]), int(kt[-1])
-        path.set_frames(c, kt)
-        c.data.update_tag()
+        c = _driving_path(context)
+        s = c.nkpath
+        kt = [float(x) for x in s.key_times.split(",")]
+        pct = progress.Arc(*progress.local_points(c)).vertex_pct()
+        fc = progress.fcurve(s.target, s.bone, create=True)
+        progress.set_keys(fc, list(zip(kt, pct)))
         path.sync(c)
+        return {"FINISHED"}
+
+
+class NKPATH_OT_mark(bpy.types.Operator):
+    bl_idname = "nkpath.mark"
+    bl_label = "Mark Point"
+    bl_description = ("Mark the selected point: in the Graph Editor you see its % as a line and the frame where "
+                      "Progress passes it, with this name and color (also a marker in the Timeline)")
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty(name="Name", default="")
+    color: FloatVectorProperty(name="Color", subtype="COLOR", size=4, min=0.0, max=1.0, default=(1.0, 0.75, 0.2, 1.0))
+
+    @classmethod
+    def poll(cls, context):
+        c = _active_path(context)
+        return c is not None and context.mode == "EDIT_CURVE"
+
+    def _selected(self, context):
+        c = _active_path(context)
+        c.update_from_editmode()
+        bp = c.data.splines[0].bezier_points
+        sel = np.zeros(len(bp), bool); bp.foreach_get("select_control_point", sel)
+        return c, np.nonzero(sel)[0].tolist()
+
+    def invoke(self, context, event):
+        c, idx = self._selected(context)
+        if not idx:
+            self.report({"WARNING"}, "Select a point to mark.")
+            return {"CANCELLED"}
+        if not self.name:
+            self.name = f"Mark {len(c.nkpath.marks) + 1}"
+        palette = [(1.0, 0.75, 0.2, 1.0), (0.3, 0.75, 1.0, 1.0), (1.0, 0.35, 0.45, 1.0), (0.45, 0.9, 0.45, 1.0),
+                   (0.8, 0.5, 1.0, 1.0)]
+        self.color = palette[len(c.nkpath.marks) % len(palette)]
+        return context.window_manager.invoke_props_dialog(self, width=260)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "name")
+        col.prop(self, "color")
+
+    def execute(self, context):
+        c, idx = self._selected(context)
+        if not idx:
+            self.report({"WARNING"}, "Select a point to mark.")
+            return {"CANCELLED"}
+        marks = c.nkpath.marks
+        for j, k in enumerate(idx):
+            m = next((x for x in marks if x.vertex == k), None)
+            if m is None:
+                m = marks.add()
+                m.vertex = k
+            nm = self.name or "Mark"
+            m.name = nm if len(idx) == 1 else f"{nm} {j + 1}"
+            m.color = self.color
+        if path.can_drive(c):
+            path.sync(c)
+        self.report({"INFO"}, f"Marked {len(idx)} point{'s' if len(idx) > 1 else ''}. See it in the Graph Editor on the target's Path Progress.")
+        return {"FINISHED"}
+
+
+class NKPATH_OT_unmark(bpy.types.Operator):
+    bl_idname = "nkpath.unmark"
+    bl_label = "Remove Mark"
+    bl_description = "Remove this mark (and its marker)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(default=-1)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_path(context) is not None
+
+    def execute(self, context):
+        c = _active_path(context)
+        if 0 <= self.index < len(c.nkpath.marks):
+            progress.remove_mark(c, self.index)
+        return {"FINISHED"}
+
+
+class NKPATH_OT_select_mark(bpy.types.Operator):
+    bl_idname = "nkpath.select_mark"
+    bl_label = "Go to Mark"
+    bl_description = "Jump to the frame where the target passes this mark"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(default=-1)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_path(context) is not None
+
+    def execute(self, context):
+        c = _active_path(context)
+        res = path.evaluate(c)
+        if res is None or not (0 <= self.index < len(c.nkpath.marks)):
+            return {"CANCELLED"}
+        f = progress.mark_frames(c, res[2])[self.index]
+        if not np.isfinite(f):
+            self.report({"WARNING"}, "Progress never reaches this point.")
+            return {"CANCELLED"}
+        context.scene.frame_set(int(round(f)))
         return {"FINISHED"}
 
 
@@ -326,8 +361,8 @@ class NKPATH_OT_convert(bpy.types.Operator):
             return {"CANCELLED"}
         s = cob.nkpath
         s.frame_start, s.frame_end = int(rng[0]), int(rng[1])
-        res = path.evaluate(cob)
-        s.key_times = ",".join(f"{t:.3f}" for t in res[2])
+        pct = progress.Arc(*progress.local_points(cob)).vertex_pct()
+        s.key_times = ",".join(f"{rng[0] + p / 100.0 * (rng[1] - rng[0]):.3f}" for p in pct)
         others = [o for o in context.selected_objects if o != cob]
         msg = "Motion path ready. Pick a Target in the panel and press Link to Target."
         if len(others) == 1:
@@ -346,25 +381,6 @@ class NKPATH_OT_convert(bpy.types.Operator):
             if s.space == "PARENT":
                 msg += " The curve was parented to its parent, so both move together."
         self.report({"INFO"}, " ".join([msg] + notes))
-        return {"FINISHED"}
-
-
-class NKPATH_OT_reset_shifts(bpy.types.Operator):
-    bl_idname = "nkpath.reset_shifts"
-    bl_label = "Clear Time Shifts"
-    bl_description = "Clear every Ctrl+T time shift (tilt back to 0)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return _active_path(context) is not None
-
-    def execute(self, context):
-        c = _active_path(context)
-        sp = c.data.splines[0]
-        sp.bezier_points.foreach_set("tilt", np.zeros(len(sp.bezier_points)))
-        c.data.update_tag()
-        path.sync(c)
         return {"FINISHED"}
 
 
@@ -427,7 +443,7 @@ class NKPATH_OT_smooth(bpy.types.Operator):
     bl_label = "Smooth Path"
     bl_description = ("Make the path flow. Handles Only keeps every point where you placed it and makes the "
                       "smoothest curve through them; Points + Handles also moves the points. Every point keeps its "
-                      "frame and your time shifts stay. In Edit Mode, only the selected points")
+                      "frame. In Edit Mode, only the selected points")
     bl_options = {"REGISTER", "UNDO"}
 
     mode: EnumProperty(name="Smooth", default="HANDLES", items=[
@@ -558,16 +574,55 @@ def _parent_label(ob, bone):
     return f"{par.name} › {pbone}" if pbone else par.name
 
 
-def _proportional_row(layout, context):
-    """Proportional editing that follows the path (neighbours in order, not the nearest
-    points in space). Stored on the path; in Edit Mode it drives Blender's Connected Only."""
-    ts = context.scene.tool_settings
-    s = _active_path(context).nkpath
-    row = layout.row(align=True)
-    row.prop(ts, "use_proportional_edit", text="", icon="PROP_ON" if ts.use_proportional_edit else "PROP_OFF")
-    sub = row.row(align=True)
-    sub.active = ts.use_proportional_edit
-    sub.prop(s, "along_path", toggle=True, icon="CON_FOLLOWPATH")
+def path_for(ob, bone):
+    for c in path.path_objects():
+        if c.nkpath.target == ob and c.nkpath.bone == (bone or ""):
+            return c
+    return None
+
+
+def draw_progress(layout, context, c):
+    """The Progress slider (keyable) and the marks, for the path c."""
+    s = c.nkpath
+    o = progress.owner(s.target, s.bone)
+    if o is None or progress.PROP not in o:
+        return
+    row = layout.row()
+    row.scale_y = 1.3
+    row.prop(o, f'["{progress.PROP}"]', text="Progress", slider=True)
+    if len(s.marks):
+        res = path.evaluate(c)
+        frames = progress.mark_frames(c, res[2]) if res is not None else [float("nan")] * len(s.marks)
+        col = layout.column(align=True)
+        for i, (m, f) in enumerate(zip(s.marks, frames)):
+            r = col.row(align=True)
+            r.prop(m, "color", text="")
+            op = r.operator("nkpath.select_mark", text=f"{m.name}  ·  {'—' if not np.isfinite(f) else f'{f:.0f}'}",
+                            icon="MARKER_HLT")
+            op.index = i
+
+
+class NKPATH_OT_select_path(bpy.types.Operator):
+    bl_idname = "nkpath.select_path"
+    bl_label = "Select Path"
+    bl_description = "Select the motion path curve of this object or bone"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        ob, bone = anim.target_from_context(context)
+        return ob is not None and path_for(ob, bone) is not None
+
+    def execute(self, context):
+        ob, bone = anim.target_from_context(context)
+        c = path_for(ob, bone)
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for o in context.selected_objects:
+            o.select_set(False)
+        c.select_set(True)
+        context.view_layer.objects.active = c
+        return {"FINISHED"}
 
 
 class NKPATH_PT_main(bpy.types.Panel):
@@ -600,6 +655,14 @@ class NKPATH_PT_main(bpy.types.Panel):
         layout.operator("nkpath.convert", icon="CON_FOLLOWPATH")
 
     def draw_target(self, layout, context, ob, bone):
+        c = path_for(ob, bone)
+        if c is not None and path.can_drive(c):
+            box = layout.box()
+            box.label(text=anim.label(ob, bone), icon="BONE_DATA" if bone else "OBJECT_DATA")
+            _wrap(box, context, f"Follows {c.name}. Animate Progress (0–100 %) to set the timing; edit its curve in the Graph Editor.", "CON_FOLLOWPATH")
+            draw_progress(box, context, c)
+            layout.operator("nkpath.select_path", icon="CURVE_BEZCURVE")
+            return
         box = layout.box()
         box.label(text=anim.label(ob, bone), icon="BONE_DATA" if bone else "OBJECT_DATA")
         if anim.has_parent(ob, bone):
@@ -683,44 +746,53 @@ class NKPATH_PT_shape(_PathSub, bpy.types.Panel):
 
 
 class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
-    bl_label = "Timing"
+    bl_label = "Timing (Progress)"
 
     def draw(self, context):
         layout = self.layout
-        s = _active_path(context).nkpath
+        c = _active_path(context)
+        s = c.nkpath
+        if not path.can_drive(c):
+            _wrap(layout, context, "Link the curve to a target to time it.", "INFO")
+            return
+        _wrap(layout, context, "The timing is Path Progress on the target: 0 % = first point, 100 % = last. "
+              "Key it and shape its curve in the Graph Editor, like Trim Paths in After Effects.", "GRAPH")
+        draw_progress(layout, context, c)
         col = layout.column(align=True)
         col.prop(s, "frame_start", text="Frame Start")
         col.prop(s, "frame_end", text="End")
-        if s.written_end > s.written_start and (s.written_start, s.written_end) != (s.frame_start, s.frame_end):
-            _wrap(layout, context, f"With time shifts the keys go from {s.written_start} to {s.written_end}.", "TIME")
-        _wrap(layout, context, "Alt+S on a point: bigger radius = slower around it. Only the easing changes: every point stays on its frame.", "IPO_EASE_IN_OUT")
-        _proportional_row(layout, context)
         col = layout.column(align=True)
-        col.operator("nkpath.smooth_easing", icon="IPO_SINE")
-        col.operator("nkpath.reset_easing", icon="LOOP_BACK")
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
         col.operator("nkpath.match_timing", icon="KEYFRAME")
 
 
-class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
-    bl_label = "Time Shift (Ctrl+T)"
-    bl_options = {"DEFAULT_CLOSED"}
+class NKPATH_PT_marks(_PathSub, bpy.types.Panel):
+    bl_label = "Marks"
 
     def draw(self, context):
         layout = self.layout
-        s = _active_path(context).nkpath
-        _wrap(layout, context, "Ctrl+T on points drags them earlier or later in time.", "TIME")
-        _wrap(layout, context, "With proportional on (O), points turn red by how much they will move. Mouse wheel during Ctrl+T or Alt+S: size.")
-        layout.row().prop(s, "retime_mode", expand=True)
-        if s.retime_mode == "RIPPLE":
-            _wrap(layout, context, "The selected points and every point after them move by the same amount: "
-                  "the rest of the animation is pushed along. The points before stay on their frames.")
-        else:
-            _wrap(layout, context, "Only the selected points move. With proportional on (O), the neighbours on both "
-                  "sides follow with the falloff. A point never passes its neighbour: it pushes it.")
-            _proportional_row(layout, context)
-        layout.prop(s, "frames_per_degree")
-        layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
+        c = _active_path(context)
+        s = c.nkpath
+        _wrap(layout, context, "Mark a point to see in the Graph Editor when Progress passes it (a line at its %, "
+              "with its name and color). Handy for putting the easing exactly there.", "MARKER_HLT")
+        row = layout.row()
+        row.scale_y = 1.2
+        row.operator("nkpath.mark", icon="ADD")
+        if context.mode != "EDIT_CURVE":
+            _wrap(layout, context, "Tab into Edit Mode and select a point to mark it.")
+        res = path.evaluate(c) if len(s.marks) else None
+        frames = progress.mark_frames(c, res[2]) if res is not None else [float("nan")] * len(s.marks)
+        for i, (m, f) in enumerate(zip(s.marks, frames)):
+            box = layout.box()
+            r = box.row(align=True)
+            r.prop(m, "color", text="")
+            r.prop(m, "name", text="")
+            op = r.operator("nkpath.unmark", text="", icon="X")
+            op.index = i
+            r = box.row(align=True)
+            op = r.operator("nkpath.select_mark", text=f"Point {m.vertex + 1}  ·  frame {'—' if not np.isfinite(f) else f'{f:.1f}'}",
+                            icon="TIME")
+            op.index = i
 
 
 class NKPATH_PT_bake(_PathSub, bpy.types.Panel):
@@ -763,17 +835,17 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
     def draw(self, context):
         col = self.layout.column(align=True)
         for icon, text in (("EDITMODE_HLT", "Tab: edit points and handles"),
-                           ("IPO_EASE_IN_OUT", "Alt+S: easing (radius)"),
-                           ("TIME", "Ctrl+T: shift in time"),
-                           ("PROP_ON", "O: proportional (red = moves more)"),
-                           ("MOUSE_MMB", "Wheel during Alt+S/Ctrl+T: size"),
-                           ("CON_FOLLOWPATH", "Along the Path: neighbours first")):
+                           ("GRAPH", "Graph Editor: Path Progress = timing"),
+                           ("KEY_HLT", "I over Progress: key it"),
+                           ("MARKER_HLT", "Mark Point: see it in the Graph Editor")):
             col.label(text=text, icon=icon)
 
 
-classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_smooth_easing, NKPATH_OT_reset_easing, NKPATH_OT_match_timing,
-           NKPATH_OT_convert, NKPATH_OT_reset_shifts, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
-           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_time_shift, NKPATH_PT_bake, NKPATH_PT_options, NKPATH_PT_shortcuts)
+classes = (NKPATH_Mark, NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
+           NKPATH_OT_mark, NKPATH_OT_unmark, NKPATH_OT_select_mark, NKPATH_OT_select_path,
+           NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
+           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_marks, NKPATH_PT_bake, NKPATH_PT_options,
+           NKPATH_PT_shortcuts)
 
 
 def register():
@@ -782,15 +854,11 @@ def register():
     bpy.types.Object.nkpath = PointerProperty(type=NKPATH_Settings)
     if path.on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(path.on_depsgraph_update)
-    retime.register()
-    easing.register()
     overlay.enable()
 
 
 def unregister():
     overlay.disable()
-    easing.unregister()
-    retime.unregister()
     if path.on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(path.on_depsgraph_update)
     del bpy.types.Object.nkpath
