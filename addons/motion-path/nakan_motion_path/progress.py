@@ -247,6 +247,13 @@ def match_points(oldP, newP, tol=1e-5):
         if k < len(newP):
             out[i] = k
             j = k + 1
+    # points that were moved (not added or deleted): between two points that stayed, as many
+    # old as new points left over → they are the same points, in order
+    anchors = [(-1, -1)] + [(i, int(out[i])) for i in range(len(oldP)) if out[i] >= 0] + [(len(oldP), len(newP))]
+    for (a, b), (c, d) in zip(anchors[:-1], anchors[1:]):
+        if c - a == d - b and c - a > 1:
+            for t in range(1, c - a):
+                out[a + t] = b + t
     return out
 
 
@@ -269,7 +276,7 @@ def remap(cob, ob, bone, extend=True):
     if same:
         f = lambda p: B.from_v(A.to_v(p))
     else:
-        f = lambda p: B.project(A.at_pct(p), p)
+        f = _anchor_map(A, B, match_points(old[0], new[0]))
     fc = fcurve(ob, bone)
     if fc is not None and len(fc.keyframe_points):
         kp = fc.keyframe_points
@@ -336,6 +343,29 @@ def _extend_ends(fc, A, B, m):
         p = kp.insert(round(x0 - extra), 0.0)
         p.interpolation = "BEZIER"
     fc.update()
+
+
+def _anchor_map(A, B, m):
+    """% on the old curve → % on the new one when points were added, deleted or moved at
+    the same time. The points that stayed put are anchors; in between, the place goes by
+    length. Never reverses the order, so Progress never starts going back."""
+    pairs = [(i, int(j)) for i, j in enumerate(m) if j >= 0]
+    if not pairs:
+        return lambda p: np.clip(np.asarray(p, float), 0.0, 100.0)
+    X = [A.S[i] for i, _ in pairs]
+    Y = [B.S[j] for _, j in pairs]
+    if pairs[0][0] > 0:
+        X.insert(0, 0.0); Y.insert(0, 0.0)
+    if pairs[-1][0] < A.K - 1:
+        X.append(A.total); Y.append(B.total)
+    X = np.asarray(X); Y = np.maximum.accumulate(np.asarray(Y))
+    keep = np.r_[True, np.diff(X) > 1e-12]
+    X, Y = X[keep], Y[keep]
+
+    def f(p):
+        a = np.clip(np.asarray(p, float), 0.0, 100.0) / 100.0 * A.total
+        return 100.0 * np.interp(a, X, Y) / B.total
+    return f
 
 
 def set_key(fc, frame, value):
