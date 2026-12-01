@@ -74,10 +74,6 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     edit_from_target: BoolProperty(name="Edit from Target", default=True,
                                    description=("Moving the object/bone by hand (Object or Pose Mode) edits the path: "
                                                 "the point on that frame moves, or a new point is made on that frame"))
-    retime_direction: EnumProperty(name="Direction", default="AHEAD", update=_resync, items=[
-        ("AHEAD", "Ahead", "Ctrl+T with proportional editing reaches only the points after the selected ones (in the direction of the curve)"),
-        ("BOTH", "Both Directions", "Ctrl+T with proportional editing reaches the points before and after the selected ones"),
-    ])
     along_path: BoolProperty(name="Along the Path", default=True, update=_along_changed,
                              description=("Proportional editing (Alt+S and Ctrl+T) reaches the neighbour points in "
                                           "order along the path, not the nearest points in space. Only on motion paths"))
@@ -717,13 +713,12 @@ class NKPATH_PT_time_shift(_PathSub, bpy.types.Panel):
         _wrap(layout, context, "With proportional on (O), points turn red by how much they will move. Mouse wheel during Ctrl+T or Alt+S: size.")
         layout.row().prop(s, "retime_mode", expand=True)
         if s.retime_mode == "RIPPLE":
-            _wrap(layout, context, "The points after them move too, by the same amount.")
+            _wrap(layout, context, "The selected points and every point after them move by the same amount: "
+                  "the rest of the animation is pushed along. The points before stay on their frames.")
         else:
-            _wrap(layout, context, "Only the selected points move (plus the proportional falloff). A neighbor moves only when bumped.")
-        _proportional_row(layout, context)
-        row = layout.row(align=True)
-        row.label(text="Proportional reaches:")
-        layout.row().prop(s, "retime_direction", expand=True)
+            _wrap(layout, context, "Only the selected points move. With proportional on (O), the neighbours on both "
+                  "sides follow with the falloff. A point never passes its neighbour: it pushes it.")
+            _proportional_row(layout, context)
         layout.prop(s, "frames_per_degree")
         layout.operator("nkpath.reset_shifts", icon="LOOP_FORWARDS")
 

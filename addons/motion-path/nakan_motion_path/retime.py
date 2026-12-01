@@ -33,34 +33,16 @@ def _selected_and_dist(cob, along_path=False):
 _running = None     # name of the path while Ctrl+T is active (the overlay shows its influence)
 
 
-def _ahead_dist(cob, along_path=False):
-    """Like _selected_and_dist, but only the points after a selected one (in the direction of
-    the curve) are reached; the ones before get no influence."""
-    sel, _d = _selected_and_dist(cob, along_path)
-    n = len(sel)
-    if not sel.any():
-        return sel, np.full(n, np.inf)
-    sp = cob.data.splines[0]
-    co = np.empty(n * 3); sp.bezier_points.foreach_get("co", co); co = co.reshape(-1, 3)
-    M = np.array(cob.matrix_world)
-    co = co @ M[:3, :3].T + M[:3, 3]
-    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(co, axis=0), axis=1))]
-    d = np.full(n, np.inf)
-    last = None
-    for i in range(n):
-        if sel[i]:
-            last = i
-        if last is not None:
-            d[i] = (s[i] - s[last]) if along_path else float(np.linalg.norm(co[i] - co[last]))
-    return sel, d
-
-
 def shift_weights(cob, ts):
-    """Influence of Ctrl+T on each point (1 = moves fully)."""
-    if cob.nkpath.retime_direction == "AHEAD":
-        sel, d = _ahead_dist(cob, cob.nkpath.along_path)
-    else:
-        sel, d = _selected_and_dist(cob, cob.nkpath.along_path)
+    """Influence of Ctrl+T on each point (1 = moves fully).
+
+    Local: the selected points, plus Blender's proportional falloff on both sides.
+    Ripple: the selected points and every point after them move by the full amount; the
+    points before never move (proportional editing is not used)."""
+    if cob.nkpath.retime_mode == "RIPPLE":
+        sel, _d = _selected_and_dist(cob, False)
+        return np.maximum.accumulate(sel.astype(float))
+    sel, d = _selected_and_dist(cob, cob.nkpath.along_path)
     if ts.use_proportional_edit:
         w = core.falloff_weight(d, ts.proportional_size, ts.proportional_edit_falloff)
         w[~np.isfinite(d)] = 0.0
@@ -103,10 +85,9 @@ class NKPATH_OT_retime(bpy.types.Operator):
     def _header(self, context):
         ts = context.scene.tool_settings
         typed = f"  [{self.typed}]" if self.typed else ""
-        prop = (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if self.cob.nkpath.along_path else "")
+        prop = "" if self.cob.nkpath.retime_mode == "RIPPLE" else (f"   Proportional: {ts.proportional_size:.2f}" + (" along the path" if self.cob.nkpath.along_path else "")
                 if ts.use_proportional_edit else "")
         mode = "Ripple" if self.cob.nkpath.retime_mode == "RIPPLE" else "Local"
-        mode += ", ahead only" if self.cob.nkpath.retime_direction == "AHEAD" else ", both directions"
         context.area.header_text_set(f"Time shift: {self.delta:+.1f} frames{typed}   ({mode}){prop}"
                                      "   Ctrl: whole frames · Esc: cancel")
 
