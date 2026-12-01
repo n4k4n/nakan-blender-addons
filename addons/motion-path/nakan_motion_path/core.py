@@ -433,9 +433,10 @@ def _hermite_basis(u):
     return 2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u, -2 * u3 + 3 * u2, u3 - u2
 
 
-def fit_slopes(v, keys, corners):
+def fit_slopes(v, keys, corners, fix_first_right=None, fix_last_left=None):
     """Least-squares slopes for fixed keys. Smooth keys share one slope (aligned handles),
-    corner keys get a left and a right slope. Returns (left, right) per key."""
+    corner keys get a left and a right slope. Returns (left, right) per key. The right slope
+    of the first key and the left slope of the last can be held at given values."""
     v = np.asarray(v, float)
     keys = list(keys)
     m = len(keys)
@@ -445,42 +446,59 @@ def fit_slopes(v, keys, corners):
             col_l.append(nc); col_r.append(nc + 1); nc += 2
         else:
             col_l.append(nc); col_r.append(nc); nc += 1
-    rows, rhs = [], []
+    # normal equations, built segment by segment (each in-between frame touches only the
+    # right slope of the key before and the left slope of the key after it)
+    M = np.zeros((nc, nc))
+    g = np.zeros(nc)
     for j in range(m - 1):
         a, b = keys[j], keys[j + 1]
         h = b - a
-        for i in range(a + 1, b):
-            h00, h10, h01, h11 = _hermite_basis((i - a) / h)
-            row = np.zeros(nc)
-            row[col_r[j]] += h10 * h
-            row[col_l[j + 1]] += h11 * h
-            rows.append(row)
-            rhs.append(v[i] - h00 * v[a] - h01 * v[b])
+        if h < 2:
+            continue
+        u = (np.arange(a + 1, b) - a) / h
+        h00, h10, h01, h11 = _hermite_basis(u)
+        p, q = h10 * h, h11 * h
+        r = v[a + 1:b] - h00 * v[a] - h01 * v[b]
+        cr, cl = col_r[j], col_l[j + 1]
+        M[cr, cr] += p @ p
+        M[cl, cl] += q @ q
+        M[cr, cl] += p @ q
+        M[cl, cr] += p @ q
+        g[cr] += p @ r
+        g[cl] += q @ r
     # weak pull toward the slope seen in the samples (keeps short gaps well behaved)
-    lam = 1e-2
+    lam2 = 1e-4
     for j, k in enumerate(keys):
         dl = v[k] - v[k - 1] if k > 0 else v[min(k + 1, len(v) - 1)] - v[k]
         dr = v[k + 1] - v[k] if k < len(v) - 1 else dl
         for c, d in ((col_l[j], dl), (col_r[j], dr)):
-            row = np.zeros(nc); row[c] = lam
-            rows.append(row); rhs.append(lam * d)
-    x = np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=None)[0]
+            M[c, c] += lam2
+            g[c] += lam2 * d
+    for c, val in ((col_r[0], fix_first_right), (col_l[m - 1], fix_last_left)):
+        if val is not None:
+            M[c, :] = 0.0
+            M[c, c] = 1.0
+            g[c] = val
+    x = np.linalg.solve(M, g)
     return x[col_l], x[col_r]
 
 
 def eval_keys(v, keys, sl, sr):
     """Values per frame from the keys (what the baked F-Curve gives)."""
     v = np.asarray(v, float)
+    keys = np.asarray(list(keys), int)
     out = np.empty_like(v)
-    keys = list(keys)
     out[:keys[0] + 1] = v[keys[0]]
-    for j in range(len(keys) - 1):
-        a, b = keys[j], keys[j + 1]
-        h = b - a
-        u = (np.arange(a, b + 1) - a) / h
-        h00, h10, h01, h11 = _hermite_basis(u)
-        out[a:b + 1] = h00 * v[a] + h10 * h * sr[j] + h01 * v[b] + h11 * h * sl[j + 1]
     out[keys[-1]:] = v[keys[-1]]
+    if len(keys) < 2:
+        return out
+    f = np.arange(keys[0], keys[-1] + 1)
+    j = np.clip(np.searchsorted(keys, f, side="right") - 1, 0, len(keys) - 2)
+    a, b = keys[j], keys[j + 1]
+    h = (b - a).astype(float)
+    h00, h10, h01, h11 = _hermite_basis((f - a) / h)
+    out[keys[0]:keys[-1] + 1] = (h00 * v[a] + h10 * h * np.asarray(sr)[j] + h01 * v[b]
+                                 + h11 * h * np.asarray(sl)[j + 1])
     return out
 
 
@@ -563,7 +581,9 @@ def smart_bake(V, tol, merge=0, max_iter=400, forced_corners=()):
         return keys, sl, sr
 
     def prune(c, keys):
-        """Drop every key the curve can do without (greedy adds a few extra)."""
+        """Drop every key the curve can do without (greedy adds a few extra). Each removal is
+        tried on its neighbourhood only (the slopes further away barely change), then the
+        whole channel is refit; if the full fit misses somewhere, keys are added back."""
         v = V[:, c]
         keep_always = fixed | set(np.nonzero(corners[c])[0].tolist())
         changed = True
@@ -571,17 +591,25 @@ def smart_bake(V, tol, merge=0, max_iter=400, forced_corners=()):
             changed = False
             sl, sr = fit_slopes(v, keys, corners[c])
             err_now = np.abs(eval_keys(v, keys, sl, sr) - v)
-            # try the keys whose neighbourhood has the most slack first
             order = sorted((k for k in keys if k not in keep_always),
                            key=lambda k: err_now[max(0, k - 3):k + 4].max())
             for k in order:
-                trial = [x for x in keys if x != k]
-                a, b = fit_slopes(v, trial, corners[c])
-                if np.abs(eval_keys(v, trial, a, b) - v).max() <= tol:
-                    keys = trial
+                j = keys.index(k)
+                lo, hi = max(0, j - 2), min(len(keys) - 1, j + 2)
+                sub = [x for x in keys[lo:hi + 1] if x != k]
+                a0 = sub[0]
+                rel = [x - a0 for x in sub]
+                seg = v[a0:sub[-1] + 1]
+                fr = sr[lo] if lo > 0 else None
+                fl = sl[hi] if hi < len(keys) - 1 else None
+                a, b = fit_slopes(seg, rel, corners[c][a0:sub[-1] + 1], fr, fl)
+                if np.abs(eval_keys(seg, rel, a, b) - seg).max() <= tol:
+                    keys = [x for x in keys if x != k]
                     changed = True
                     break
         sl, sr = fit_slopes(v, keys, corners[c])
+        if np.abs(eval_keys(v, keys, sl, sr) - v).max() > tol:
+            return refine(c, keys, do_prune=False)
         return keys, sl, sr
 
     # 1) each channel alone (corners always get a key)

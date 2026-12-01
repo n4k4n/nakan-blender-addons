@@ -48,22 +48,14 @@ def _freeze_changed(self, context):
         return
     if path.freeze(ob, self.freeze_parent):
         _resync(self, context)
-    elif self.freeze_parent:
+    elif self.freeze_parent and ob.get(path.DREF_KEY) is None:
         self.freeze_parent = False          # only a local curve, linked to its parent, can be frozen
 
 
-def _mark_changed(self, context):
+def _color_changed(self, context):
     ob = self.id_data
-    if isinstance(ob, bpy.types.Object) and ob.nkpath.is_path and path.can_drive(ob):
-        path.sync(ob)
-
-
-class NKPATH_Mark(bpy.types.PropertyGroup):
-    name: StringProperty(name="Name", default="Mark", update=_mark_changed)
-    color: FloatVectorProperty(name="Color", subtype="COLOR", size=4, min=0.0, max=1.0,
-                               default=(1.0, 0.75, 0.2, 1.0))
-    vertex: IntProperty(name="Point", default=0)
-    marker: StringProperty(default="")
+    if isinstance(ob, bpy.types.Object):
+        ob.color = (*self.color, 1.0)
 
 
 class NKPATH_Settings(bpy.types.PropertyGroup):
@@ -114,8 +106,10 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
-    marks: CollectionProperty(type=NKPATH_Mark)
-    mark_index: IntProperty(default=0)
+    pinned: BoolProperty(name="Always Show", default=False,
+                         description="Keep this path visible even when its object or bone isn't selected")
+    color: FloatVectorProperty(name="Color", subtype="COLOR", size=3, min=0.0, max=1.0, default=(1.0, 0.55, 0.1),
+                               update=_color_changed, description="Color of this path in the viewport")
 
 
 # ------------------------------------------------------------------ operators
@@ -157,6 +151,11 @@ class NKPATH_OT_create(bpy.types.Operator):
 
     def execute(self, context):
         ob, bone = anim.target_from_context(context)
+        existing = path_for(ob, bone) if ob is not None else None
+        if existing is not None and path.can_drive(existing):
+            self.report({"WARNING"}, f"{anim.label(ob, bone)} already has a motion path ({existing.name}). "
+                                     "Use Edit Path, or delete that curve first.")
+            return {"CANCELLED"}
         sc = context.scene
         if self.frame_range == "KEYS":
             rng = anim.action_frame_range(ob, bone)
@@ -174,9 +173,10 @@ class NKPATH_OT_create(bpy.types.Operator):
                                          self.space == "LOCAL")
             if cob is not None and self.path_smoothing > 0:
                 path.smooth_path(cob, self.path_smoothing, 4)
-            if cob is not None and linked:
-                # always: the smoothest handles through your points (points stay), then the
-                # smoothest Progress handles (keys stay)
+            exact = self.control == "AUTO" or (anim.has_parent(ob, bone) and self.space == "WORLD")
+            if cob is not None and linked and not exact:
+                # from your poses: the smoothest handles through your points (points stay), then
+                # the smoothest Progress handles (keys stay). An exact fit of the movement is left as is.
                 path.smooth_path(cob, 0.5, keep_points=True)
                 fc = progress.fcurve(ob, bone)
                 if fc is not None and len(fc.keyframe_points) >= 2:
@@ -268,109 +268,6 @@ class NKPATH_OT_match_timing(bpy.types.Operator):
         fc = progress.fcurve(s.target, s.bone, create=True)
         progress.set_keys(fc, list(zip(kt, pct)))
         path.sync(c)
-        return {"FINISHED"}
-
-
-class NKPATH_OT_mark(bpy.types.Operator):
-    bl_idname = "nkpath.mark"
-    bl_label = "Mark Point"
-    bl_description = ("Mark the selected point: in the Graph Editor you see its % as a line and the frame where "
-                      "Progress passes it, with this name and color (also a marker in the Timeline)")
-    bl_options = {"REGISTER", "UNDO"}
-
-    name: StringProperty(name="Name", default="")
-    color: FloatVectorProperty(name="Color", subtype="COLOR", size=4, min=0.0, max=1.0, default=(1.0, 0.75, 0.2, 1.0))
-
-    @classmethod
-    def poll(cls, context):
-        c = _active_path(context)
-        return c is not None and context.mode == "EDIT_CURVE"
-
-    def _selected(self, context):
-        c = _active_path(context)
-        c.update_from_editmode()
-        bp = c.data.splines[0].bezier_points
-        sel = np.zeros(len(bp), bool); bp.foreach_get("select_control_point", sel)
-        return c, np.nonzero(sel)[0].tolist()
-
-    def invoke(self, context, event):
-        c, idx = self._selected(context)
-        if not idx:
-            self.report({"WARNING"}, "Select a point to mark.")
-            return {"CANCELLED"}
-        if not self.name:
-            self.name = f"Mark {len(c.nkpath.marks) + 1}"
-        palette = [(1.0, 0.75, 0.2, 1.0), (0.3, 0.75, 1.0, 1.0), (1.0, 0.35, 0.45, 1.0), (0.45, 0.9, 0.45, 1.0),
-                   (0.8, 0.5, 1.0, 1.0)]
-        self.color = palette[len(c.nkpath.marks) % len(palette)]
-        return context.window_manager.invoke_props_dialog(self, width=260)
-
-    def draw(self, context):
-        col = self.layout.column()
-        col.prop(self, "name")
-        col.prop(self, "color")
-
-    def execute(self, context):
-        c, idx = self._selected(context)
-        if not idx:
-            self.report({"WARNING"}, "Select a point to mark.")
-            return {"CANCELLED"}
-        marks = c.nkpath.marks
-        for j, k in enumerate(idx):
-            m = next((x for x in marks if x.vertex == k), None)
-            if m is None:
-                m = marks.add()
-                m.vertex = k
-            nm = self.name or "Mark"
-            m.name = nm if len(idx) == 1 else f"{nm} {j + 1}"
-            m.color = self.color
-        if path.can_drive(c):
-            path.sync(c)
-        self.report({"INFO"}, f"Marked {len(idx)} point{'s' if len(idx) > 1 else ''}. See it in the Graph Editor on the target's Path Progress.")
-        return {"FINISHED"}
-
-
-class NKPATH_OT_unmark(bpy.types.Operator):
-    bl_idname = "nkpath.unmark"
-    bl_label = "Remove Mark"
-    bl_description = "Remove this mark (and its marker)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    index: IntProperty(default=-1)
-
-    @classmethod
-    def poll(cls, context):
-        return _active_path(context) is not None
-
-    def execute(self, context):
-        c = _active_path(context)
-        if 0 <= self.index < len(c.nkpath.marks):
-            progress.remove_mark(c, self.index)
-        return {"FINISHED"}
-
-
-class NKPATH_OT_select_mark(bpy.types.Operator):
-    bl_idname = "nkpath.select_mark"
-    bl_label = "Go to Mark"
-    bl_description = "Jump to the frame where the target passes this mark"
-    bl_options = {"REGISTER", "UNDO"}
-
-    index: IntProperty(default=-1)
-
-    @classmethod
-    def poll(cls, context):
-        return _active_path(context) is not None
-
-    def execute(self, context):
-        c = _active_path(context)
-        res = path.evaluate(c)
-        if res is None or not (0 <= self.index < len(c.nkpath.marks)):
-            return {"CANCELLED"}
-        f = progress.mark_frames(c, res[2])[self.index]
-        if not np.isfinite(f):
-            self.report({"WARNING"}, "Progress never reaches this point.")
-            return {"CANCELLED"}
-        context.scene.frame_set(int(round(f)))
         return {"FINISHED"}
 
 
@@ -624,7 +521,7 @@ def path_for(ob, bone):
 
 
 def draw_progress(layout, context, c):
-    """The Progress slider (keyable) and the marks, for the path c."""
+    """The Progress slider (keyable)."""
     s = c.nkpath
     o = progress.owner(s.target, s.bone)
     if o is None or progress.PROP not in o:
@@ -632,16 +529,13 @@ def draw_progress(layout, context, c):
     row = layout.row()
     row.scale_y = 1.3
     row.prop(o, f'["{progress.PROP}"]', text="Progress", slider=True)
-    if len(s.marks):
-        res = path.evaluate(c)
-        frames = progress.mark_frames(c, res[2]) if res is not None else [float("nan")] * len(s.marks)
-        col = layout.column(align=True)
-        for i, (m, f) in enumerate(zip(s.marks, frames)):
-            r = col.row(align=True)
-            r.prop(m, "color", text="")
-            op = r.operator("nkpath.select_mark", text=f"{m.name}  ·  {'—' if not np.isfinite(f) else f'{f:.0f}'}",
-                            icon="MARKER_HLT")
-            op.index = i
+
+
+def _path_header(layout, c):
+    """Color and Always Show for a path, in one row."""
+    row = layout.row(align=True)
+    row.prop(c.nkpath, "color", text="")
+    row.prop(c.nkpath, "pinned", text="Always Show", toggle=True, icon="PINNED" if c.nkpath.pinned else "UNPINNED")
 
 
 def _edit_path_target(context):
@@ -733,62 +627,41 @@ class NKPATH_PT_main(bpy.types.Panel):
             return
         act = context.active_object
         if act is not None and act.type == "CURVE" and context.mode in {"OBJECT", "EDIT_CURVE"}:
-            self.draw_curve(layout, context, act)
+            box = layout.box()
+            box.label(text=act.name, icon="CURVE_BEZCURVE")
+            box.operator("nkpath.convert", icon="CON_FOLLOWPATH")
             return
         ob, bone = anim.target_from_context(context)
         if ob is None:
-            _wrap(layout, context, "Select an object, or a bone in Pose Mode.", "INFO")
+            layout.label(text="Select an object, or a bone in Pose Mode", icon="INFO")
             return
         self.draw_target(layout, context, ob, bone)
-
-    def draw_curve(self, layout, context, act):
-        box = layout.box()
-        box.label(text=act.name, icon="CURVE_BEZCURVE")
-        _wrap(box, context, "Use this curve as a motion path.")
-        _wrap(box, context, "To bind an object right away: select the object, then Shift-click this curve.", "INFO")
-        layout.operator("nkpath.convert", icon="CON_FOLLOWPATH")
 
     def draw_target(self, layout, context, ob, bone):
         c = path_for(ob, bone)
         name = anim.label(ob, bone)
         icon = "BONE_DATA" if bone else "OBJECT_DATA"
+        box = layout.box()
+        box.label(text=name, icon=icon)
         if c is not None and path.can_drive(c):
-            box = layout.box()
-            box.label(text=name, icon=icon)
-            where = "local, moves with the parent" if c.nkpath.space == "PARENT" else "world"
-            _wrap(box, context, f"Its location comes from the curve {c.name} ({where}). The timing is Path Progress "
-                  "below: key it and shape it in the Graph Editor.", "CON_FOLLOWPATH")
+            box.label(text=f"Path: {c.name}", icon="CURVE_BEZCURVE")
             draw_progress(box, context, c)
+            _path_header(box, c)
             row = layout.row()
             row.scale_y = 1.2
             row.operator("nkpath.edit_path", text="Edit Path  (Alt+Tab)", icon="EDITMODE_HLT")
             return
-        box = layout.box()
-        box.label(text=name, icon=icon)
-        moving = anim.action_frame_range(ob, bone) is not None
-        if moving:
-            _wrap(box, context, f"From: the location keys of {name} (your rough poses).", "ANIM")
-        else:
-            _wrap(box, context, f"From: {name} has no location keys yet, so you get a starter curve from where it is.", "ANIM")
-        _wrap(box, context, "To: a Bezier curve (the motion path) that drives its location, and a Path Progress "
-              "property (0–100 %) that is the timing. Your keys are backed up.", "CURVE_BEZCURVE")
         sc = context.scene
         if anim.has_parent(ob, bone):
-            col = layout.column(align=True)
+            col = box.column(align=True)
             col.label(text=f"Parent: {_parent_label(ob, bone)}", icon="LINKED")
             col.row().prop(sc, "nkpath_new_space", expand=True)
-            if sc.nkpath_new_space == "LOCAL":
-                _wrap(layout, context, "Local: the curve is the movement relative to the parent. It hangs from the "
-                      "parent and travels with it (use Freeze Parent to hold it still while editing).")
-            else:
-                _wrap(layout, context, "World: the curve is where it really goes, parent's movement included. It stays "
-                      "put in the scene; the parent's movement is taken out on each frame.")
         col = layout.column()
         col.scale_y = 1.4
-        op = col.operator("nkpath.create", text="Create Path from Movement", icon="CURVE_BEZCURVE")
+        moving = anim.action_frame_range(ob, bone) is not None
+        text = "Location Keys → Motion Path" if moving else "New Motion Path (no keys yet)"
+        op = col.operator("nkpath.create", text=text, icon="CURVE_BEZCURVE")
         op.space = sc.nkpath_new_space
-        if not moving:
-            _wrap(layout, context, "Tip: block the poses with a few location keys first.")
 
     def draw_path(self, layout, context, c):
         s = c.nkpath
@@ -796,41 +669,24 @@ class NKPATH_PT_main(bpy.types.Panel):
         if s.target is None:
             box.label(text="No target", icon="ERROR")
         else:
-            box.label(text=f"Drives: {anim.label(s.target, s.bone)}", icon="BONE_DATA" if s.bone else "OBJECT_DATA")
+            where = "Local" if s.space == "PARENT" else "World"
+            box.label(text=f"Drives {anim.label(s.target, s.bone)}  ·  {where}",
+                      icon="BONE_DATA" if s.bone else "OBJECT_DATA")
+        _path_header(box, c)
         if path.can_drive(c):
             if s.space == "PARENT":
-                _wrap(box, context, f"Local: this curve is its movement relative to the parent "
-                      f"({_parent_label(s.target, s.bone)}) and travels with it.", "LINKED")
                 box.prop(s, "freeze_parent", icon="FREEZE" if s.freeze_parent else "PINNED")
-                if s.freeze_parent:
-                    _wrap(box, context, "Held still for editing (the parent's movement taken off). The target won't sit "
-                          "on it while the parent moves; turn this off when you're done.", "INFO")
-            elif anim.has_parent(s.target, s.bone):
-                _wrap(box, context, f"World: this curve is where it really goes. It stays put; the parent "
-                      f"({_parent_label(s.target, s.bone)}) is taken out on each frame.", "WORLD")
-            else:
-                _wrap(box, context, "This curve is its location; Path Progress is the timing.", "LINKED")
         else:
-            if s.linked:
-                _wrap(box, context, "Not driving: the target's parent changed.", "ERROR")
-            else:
-                _wrap(box, context, "Reference only: editing it doesn't change the animation.", "UNLINKED")
+            box.label(text="Not driving" if s.linked else "Reference only", icon="ERROR" if s.linked else "UNLINKED")
             col = box.column(align=True)
             col.prop(s, "target", text="Target")
             if s.target and s.target.type == "ARMATURE":
                 col.prop_search(s, "bone", s.target.pose, "bones", text="Bone")
             box.operator("nkpath.relink", icon="LINKED")
-            if s.target and anim.has_parent(s.target, s.bone) and s.space == "PARENT":
-                _wrap(box, context, "It has a parent: the curve will hang from it too and keep its current shape.")
-            elif s.target and anim.has_parent(s.target, s.bone):
-                _wrap(box, context, "World curve: it stays put and the parent's movement is taken out on each frame.")
-            elif s.space == "PARENT":
-                _wrap(box, context, "It has no parent anymore: the curve will be unparented and keep its current shape.")
         if s.target is not None:
             row = layout.row()
             row.scale_y = 1.2
-            label = f"Back to {s.bone or s.target.name}  (Alt+Tab)"
-            row.operator("nkpath.edit_path", text=label, icon="LOOP_BACK")
+            row.operator("nkpath.edit_path", text=f"Back to {s.bone or s.target.name}  (Alt+Tab)", icon="LOOP_BACK")
         row = layout.row(align=True)
         row.operator("nkpath.select_target", icon="RESTRICT_SELECT_OFF")
         if s.linked and s.rough_action is not None:
@@ -853,14 +709,9 @@ class NKPATH_PT_shape(_PathSub, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        _wrap(layout, context, "Very rough poses? Smooth Points pulls the points toward their neighbours and "
-              "rounds the handles. Every point keeps its frame.", "SMOOTHCURVE")
-        row = layout.row()
-        row.scale_y = 1.2
-        op = row.operator("nkpath.smooth", text="Smooth Points", icon="MOD_SMOOTH")
+        text = "Smooth Selected Points" if context.mode == "EDIT_CURVE" else "Smooth Points"
+        op = layout.operator("nkpath.smooth", text=text, icon="MOD_SMOOTH")
         op.mode = "POINTS"
-        if context.mode == "EDIT_CURVE":
-            _wrap(layout, context, "Only the selected points are smoothed.")
 
 
 class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
@@ -871,10 +722,8 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         c = _active_path(context)
         s = c.nkpath
         if not path.can_drive(c):
-            _wrap(layout, context, "Link the curve to a target to time it.", "INFO")
+            layout.label(text="Not driving", icon="UNLINKED")
             return
-        _wrap(layout, context, "The timing is Path Progress on the target: 0 % = first point, 100 % = last. "
-              "Key it and shape its curve in the Graph Editor, like Trim Paths in After Effects.", "GRAPH")
         draw_progress(layout, context, c)
         col = layout.column(align=True)
         col.prop(s, "frame_start", text="Frame Start")
@@ -894,8 +743,6 @@ class NKPATH_PT_rotation(_PathSub, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         s = _active_path(context).nkpath
-        _wrap(layout, context, "Follow Curve: the target turns with the path, as if parented to something "
-              "that follows it. Its own rotation stays free: animate it on top.", "ORIENTATION_GIMBAL")
         col = layout.column()
         col.active = s.follow_curve
         row = col.row(align=True)
@@ -904,42 +751,8 @@ class NKPATH_PT_rotation(_PathSub, bpy.types.Panel):
         row = col.row(align=True)
         row.label(text="Up")
         row.prop(s, "up_axis", text="")
-        if s.follow_curve and s.target is not None:
-            if anim.follow_uses_delta(s.target, s.bone):
-                _wrap(layout, context, "Stored in the object's Delta Rotation.", "INFO")
-            else:
-                _wrap(layout, context, "Stored in a hidden helper, used by the \"Path Follow\" constraint.", "INFO")
         if s.follow_curve and s.forward_axis.strip("-") == s.up_axis.strip("-"):
-            _wrap(layout, context, "Forward and Up are the same axis: another Up is used.", "ERROR")
-
-
-class NKPATH_PT_marks(_PathSub, bpy.types.Panel):
-    bl_label = "Marks"
-
-    def draw(self, context):
-        layout = self.layout
-        c = _active_path(context)
-        s = c.nkpath
-        _wrap(layout, context, "Mark a point to see in the Graph Editor when Progress passes it (a line at its %, "
-              "with its name and color). Handy for putting the easing exactly there.", "MARKER_HLT")
-        row = layout.row()
-        row.scale_y = 1.2
-        row.operator("nkpath.mark", icon="ADD")
-        if context.mode != "EDIT_CURVE":
-            _wrap(layout, context, "Tab into Edit Mode and select a point to mark it.")
-        res = path.evaluate(c) if len(s.marks) else None
-        frames = progress.mark_frames(c, res[2]) if res is not None else [float("nan")] * len(s.marks)
-        for i, (m, f) in enumerate(zip(s.marks, frames)):
-            box = layout.box()
-            r = box.row(align=True)
-            r.prop(m, "color", text="")
-            r.prop(m, "name", text="")
-            op = r.operator("nkpath.unmark", text="", icon="X")
-            op.index = i
-            r = box.row(align=True)
-            op = r.operator("nkpath.select_mark", text=f"Point {m.vertex + 1}  ·  frame {'—' if not np.isfinite(f) else f'{f:.1f}'}",
-                            icon="TIME")
-            op.index = i
+            layout.label(text="Forward and Up are the same axis", icon="ERROR")
 
 
 class NKPATH_PT_bake(_PathSub, bpy.types.Panel):
@@ -950,15 +763,13 @@ class NKPATH_PT_bake(_PathSub, bpy.types.Panel):
         layout = self.layout
         c = _active_path(context)
         s = c.nkpath
-        _wrap(layout, context, "When you're done: the fewest keys and handles that follow the path.", "KEYFRAME_HLT")
         col = layout.column(align=True)
         col.prop(s, "bake_tolerance")
         col.prop(s, "bake_merge")
         row = layout.row()
         row.scale_y = 1.2
         row.operator("nkpath.bake", icon="ACTION")
-        if not path.can_drive(c):
-            _wrap(layout, context, "Link the curve to bake it again.")
+
 
 
 class NKPATH_PT_options(_PathSub, bpy.types.Panel):
@@ -969,8 +780,9 @@ class NKPATH_PT_options(_PathSub, bpy.types.Panel):
         layout = self.layout
         s = _active_path(context).nkpath
         col = layout.column(align=True)
-        col.prop(s, "show_frames", text="Show Frame Dots")
+        col.prop(s, "show_frames", text="Frame Dots")
         col.prop(s, "only_with_target")
+        col.prop(s, "pinned")
         col.prop(s, "live")
         col.prop(s, "edit_from_target")
         layout.operator("nkpath.update", icon="FILE_REFRESH")
@@ -985,15 +797,14 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
         for icon, text in (("EDITMODE_HLT", "Tab: edit points and handles"),
                            ("EDITMODE_HLT", "Alt+Tab: object/bone ↔ its path"),
                            ("GRAPH", "Graph Editor: Path Progress = timing"),
-                           ("KEY_HLT", "I over Progress: key it"),
-                           ("MARKER_HLT", "Mark Point: see it in the Graph Editor")):
+                           ("KEY_HLT", "I over Progress: key it")):
             col.label(text=text, icon=icon)
 
 
-classes = (NKPATH_Mark, NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
-           NKPATH_OT_mark, NKPATH_OT_unmark, NKPATH_OT_select_mark, NKPATH_OT_select_path, NKPATH_OT_edit_path,
+classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
+           NKPATH_OT_select_path, NKPATH_OT_edit_path,
            NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
-           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_rotation, NKPATH_PT_marks, NKPATH_PT_bake, NKPATH_PT_options,
+           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_rotation, NKPATH_PT_bake, NKPATH_PT_options,
            NKPATH_PT_shortcuts)
 
 

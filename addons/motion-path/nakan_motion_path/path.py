@@ -84,6 +84,7 @@ def adopt_curve(cob):
     write_curve(cu, P, HL, HR, r)     # tilt starts at 0 (tilt = time shift)
     s = cob.nkpath
     s.is_path = True
+    assign_color(cob)
     s.linked = False
     s.bake_tolerance = default_tolerance(P @ np.array(cob.matrix_world)[:3, :3].T)
     return notes
@@ -272,6 +273,10 @@ def freeze(cob, on):
     """Freeze Parent: hold a local curve still (the parent's motion taken off) to edit it
     quickly; turning it off hangs it from the parent again, in the same place relative to it."""
     s = cob.nkpath
+    if on and cob.get(DREF_KEY) is not None:
+        return True                     # already frozen
+    if not on and cob.get(DREF_KEY) is None:
+        return False                    # not frozen
     if on:
         if s.space != "PARENT" or s.target is None or not parent_matches(cob, s.target, s.bone):
             return False
@@ -432,7 +437,6 @@ def sync(cob):
         # a single key has no range: keep the last real one (used if every key is deleted)
         if frames[-1] > frames[0] and (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
             s.frame_start, s.frame_end = int(frames[0]), int(frames[-1])
-        progress.update_markers(cob, D)
         _sig[cob.name] = signature(cob)
         _psig[cob.name] = progress_signature(cob)
     finally:
@@ -456,6 +460,21 @@ def _local_points(cob):
 def _snapshot(cob):
     """Kept for older install scripts: remember the curve as it is now."""
     progress.store_shape(cob)
+
+
+PALETTE = ((1.0, 0.55, 0.1), (0.2, 0.75, 1.0), (1.0, 0.3, 0.6), (0.45, 0.9, 0.3), (1.0, 0.85, 0.2),
+           (0.65, 0.45, 1.0), (0.2, 0.95, 0.8), (1.0, 0.45, 0.4))
+
+
+def assign_color(cob):
+    """A new path gets the next color nobody uses yet, so several paths are easy to tell apart."""
+    used = [tuple(round(x, 3) for x in c.nkpath.color) for c in path_objects() if c != cob]
+    for col in PALETTE:
+        if tuple(round(x, 3) for x in col) not in used:
+            break
+    else:
+        col = PALETTE[len(used) % len(PALETTE)]
+    cob.nkpath.color = col
 
 
 def path_objects():
@@ -500,6 +519,42 @@ def _preview(cob, scene):
     return True
 
 
+def _fix_renamed_bones():
+    """A bone was renamed: Blender renamed its Path Progress F-Curve too, so find the bone by it."""
+    import re
+    for cob in path_objects():
+        s = cob.nkpath
+        ob = s.target
+        if not s.bone or ob is None or ob.type != "ARMATURE" or s.bone in ob.pose.bones:
+            continue
+        cb = anim.channelbag(ob)
+        if cb is None:
+            continue
+        taken = {c.nkpath.bone for c in path_objects() if c.nkpath.target == ob and c != cob}
+        for fc in cb.fcurves:
+            mt = re.fullmatch(r'pose\.bones\["(.+)"\]\["' + re.escape(progress.PROP) + r'"\]', fc.data_path)
+            if mt and mt.group(1) in ob.pose.bones and mt.group(1) not in taken:
+                s.bone = mt.group(1)
+                break
+
+
+def _fix_duplicates():
+    """Two linked paths on the same object/bone (a duplicated curve) would fight: the copy stops
+    driving and gets its own color. The one that was already driving (seen by sync) stays."""
+    seen = {}
+    for cob in sorted(path_objects(), key=lambda c: (c.name not in _sig, c.name)):
+        s = cob.nkpath
+        if not s.linked or s.target is None:
+            continue
+        key = (s.target.name, s.bone)
+        if key in seen:
+            s.linked = False
+            if tuple(s.color) == tuple(seen[key].nkpath.color):
+                assign_color(cob)
+        else:
+            seen[key] = cob
+
+
 @bpy.app.handlers.persistent            # keep working after opening another .blend file
 def on_depsgraph_update(scene, depsgraph):
     """Live: editing the curve, its Progress curve, or moving the target by hand."""
@@ -518,6 +573,11 @@ def on_depsgraph_update(scene, depsgraph):
         playing = bpy.context.screen is not None and bpy.context.screen.is_animation_playing
     except AttributeError:
         mode, playing = "", False
+    try:
+        _fix_renamed_bones()
+        _fix_duplicates()
+    except Exception as e:
+        print("Motion Path: check failed:", e)
     for cob in path_objects():
         s = cob.nkpath
         if not s.live or not s.linked or not can_drive(cob):
@@ -562,6 +622,7 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
     coll.objects.link(cob)
     s = cob.nkpath
     s.is_path = True
+    assign_color(cob)
     s.target = ob
     s.bone = bone
     s.frame_start, s.frame_end = int(start), int(end)
@@ -569,17 +630,18 @@ def _make_curve_object(context, ob, bone, P, HL, HR, radii, start, end, linked, 
     s.bake_tolerance = default_tolerance(P)
     if frames is not None:
         set_frames(cob, frames)
-    s.linked = linked
     if follow:
-        context.view_layer.update()
+        s.space = "PARENT"
+        context.view_layer.update()      # (the curve isn't linked yet: nothing is written here)
         attach_to_parent(cob, ob, bone)
     if linked:
-        s.rough_action = anim.backup_action(ob)
+        s.rough_action = anim.backup_action(ob)      # before anything writes keys
+        s.linked = True
         fc = progress.fcurve(ob, bone, create=True)
         if pct is not None and isinstance(pct, list):
             progress.set_keys(fc, pct)
         elif pct is not None:
-            progress.set_from_samples(ob, bone, np.arange(int(start), int(start) + len(pct)), pct, tol=0.4)
+            progress.set_from_samples(ob, bone, np.arange(int(start), int(start) + len(pct)), pct, tol=0.1)
         else:
             progress.set_keys(fc, [(int(start), 0.0), (int(end), 100.0)])
         progress.store_shape(cob)
@@ -958,7 +1020,7 @@ def update_visibility():
         if not s.only_with_target or cob.name not in vl.objects:
             continue
         try:
-            show = cob == active or cob.select_get() or _target_selected(cob, context)
+            show = s.pinned or cob == active or cob.select_get() or _target_selected(cob, context)
             if cob.hide_get() == show:
                 cob.hide_set(not show)
         except (RuntimeError, ReferenceError):

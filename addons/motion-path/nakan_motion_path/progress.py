@@ -272,7 +272,7 @@ def remap(cob, ob, bone, extend=True):
     """The curve changed since the last sync: adjust the Progress keys so the target keeps
     passing the same places on the same frames. Same number of points: each key keeps its
     place between the same two points (by length). Points added or deleted: each key goes
-    to the nearest place on the new curve. Marks follow their points."""
+    to the nearest place on the new curve."""
     old = stored_shape(cob)
     new = local_points(cob)
     if new is None:
@@ -319,14 +319,6 @@ def remap(cob, ob, bone, extend=True):
         m = match_points(old[0], new[0])
         if extend and fc is not None and len(fc.keyframe_points) >= 1:
             _extend_ends(fc, A, B, m)
-        marks = cob.nkpath.marks
-        for i in range(len(marks) - 1, -1, -1):
-            k = marks[i].vertex
-            nk = int(m[k]) if 0 <= k < len(m) else -1
-            if nk < 0:
-                remove_mark(cob, i)
-            else:
-                marks[i].vertex = nk
     store_shape(cob, new)
     return True
 
@@ -398,46 +390,6 @@ def stretch(fc, old_range, new_range):
         a[:, 0] = b0 + (a[:, 0] - a0) * sc
         kp.foreach_set(key, a.ravel())
     fc.update()
-
-
-# ------------------------------------------------------------------ marks
-def mark_frames(cob, D):
-    """Frame where the target passes each mark's point (nan if it never gets there)."""
-    out = []
-    for m in cob.nkpath.marks:
-        out.append(float(D[m.vertex]) if 0 <= m.vertex < len(D) else float("nan"))
-    return out
-
-
-def remove_mark(cob, i):
-    marks = cob.nkpath.marks
-    m = marks[i]
-    sc = bpy.context.scene
-    tm = sc.timeline_markers.get(m.marker) if m.marker else None
-    if tm is not None:
-        sc.timeline_markers.remove(tm)
-    marks.remove(i)
-
-
-def update_markers(cob, D):
-    """Scene markers (Timeline, Dope Sheet, Graph Editor) on the frame of each mark."""
-    try:
-        sc = bpy.context.scene
-    except AttributeError:
-        return
-    for m, f in zip(cob.nkpath.marks, mark_frames(cob, D)):
-        if not np.isfinite(f):
-            continue
-        tm = sc.timeline_markers.get(m.marker) if m.marker else None
-        if tm is None:
-            tm = sc.timeline_markers.new(m.name or "Mark", frame=int(round(f)))
-            m.marker = tm.name
-        else:
-            if tm.name != (m.name or "Mark"):
-                tm.name = m.name or "Mark"
-                m.marker = tm.name
-            if tm.frame != int(round(f)):
-                tm.frame = int(round(f))
 
 
 # ------------------------------------------------------------------ smoothing the timing
