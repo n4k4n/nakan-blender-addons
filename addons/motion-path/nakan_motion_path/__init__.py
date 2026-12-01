@@ -185,7 +185,8 @@ class NKPATH_OT_create(bpy.types.Operator):
         finally:
             if mode == "POSE":
                 context.view_layer.objects.active = ob
-                bpy.ops.object.mode_set(mode="POSE")
+                with context.temp_override(active_object=ob, object=ob, selected_objects=[ob]):
+                    bpy.ops.object.mode_set(mode="POSE")
         if cob is None:
             self.report({"WARNING"}, "The target does not move: nothing to trace.")
             return {"CANCELLED"}
@@ -489,7 +490,8 @@ class NKPATH_OT_select_target(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         if c.nkpath.bone and ob.type == "ARMATURE":
-            bpy.ops.object.mode_set(mode="POSE")
+            with context.temp_override(active_object=ob, object=ob, selected_objects=[ob]):
+                bpy.ops.object.mode_set(mode="POSE")
             anim.select_only_bone(ob, c.nkpath.bone)
         return {"FINISHED"}
 
@@ -577,7 +579,8 @@ class NKPATH_OT_edit_path(bpy.types.Operator):
                 return {"CANCELLED"}
             c.select_set(True)
             vl.objects.active = c
-            bpy.ops.object.mode_set(mode="EDIT")
+            with context.temp_override(active_object=c, object=c, selected_objects=[c]):
+                bpy.ops.object.mode_set(mode="EDIT")
             return {"FINISHED"}
         s = c.nkpath
         ob = s.target
@@ -585,7 +588,8 @@ class NKPATH_OT_edit_path(bpy.types.Operator):
         ob.select_set(True)
         vl.objects.active = ob
         if s.bone and ob.type == "ARMATURE":
-            bpy.ops.object.mode_set(mode="POSE")
+            with context.temp_override(active_object=ob, object=ob, selected_objects=[ob]):
+                bpy.ops.object.mode_set(mode="POSE")
             anim.select_only_bone(ob, s.bone)
         return {"FINISHED"}
 
@@ -644,7 +648,7 @@ class NKPATH_PT_main(bpy.types.Panel):
         box = layout.box()
         box.label(text=name, icon=icon)
         if c is not None and path.can_drive(c):
-            box.label(text=f"Path: {c.name}", icon="CURVE_BEZCURVE")
+            box.label(text=c.name, icon="CURVE_BEZCURVE")
             draw_progress(box, context, c)
             _path_header(box, c)
             row = layout.row()
