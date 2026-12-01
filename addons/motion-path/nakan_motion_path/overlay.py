@@ -191,7 +191,7 @@ def draw_graph():
             blf.color(font, *col, 1.0)
             label = f"{m.name}  {pct[m.vertex]:.1f}%" + (f"  · {f:.1f}" if f == f else "")
             if y is not None:
-                blf.position(font, 8 * scale, y + 4 * scale, 0)
+                blf.position(font, 46 * scale, y + 4 * scale, 0)        # past the value scale
             elif f == f:
                 blf.position(font, x + 5 * scale, H - 40 * scale, 0)
             else:
