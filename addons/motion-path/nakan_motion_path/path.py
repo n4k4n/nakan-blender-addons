@@ -306,7 +306,8 @@ def sync(cob):
             lo = min(lo, s.written_start); hi = max(hi, s.written_end)
         anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
-        if (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
+        # a single key has no range: keep the last real one (used if every key is deleted)
+        if frames[-1] > frames[0] and (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
             s.frame_start, s.frame_end = int(frames[0]), int(frames[-1])
         progress.update_markers(cob, D)
         _sig[cob.name] = signature(cob)
