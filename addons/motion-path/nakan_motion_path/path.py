@@ -815,9 +815,8 @@ def _target_selected(cob, context):
         return False
     try:
         if s.bone:
-            if context.mode == "POSE" and context.active_object == ob:
-                return anim.bone_selected(ob, s.bone)
-            return ob.select_get()
+            # a bone's path: only in Pose Mode, with that bone selected
+            return context.mode == "POSE" and context.active_object == ob and anim.bone_selected(ob, s.bone)
         return ob.select_get()
     except (ReferenceError, RuntimeError, AttributeError):
         return False
