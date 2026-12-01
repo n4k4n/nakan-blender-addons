@@ -53,6 +53,7 @@ def fcurve(ob, bone, create=False):
     if fc is None and create:
         ensure_prop(ob, bone)
         fc = cb.fcurves.new(dp, index=0, group_name=bone or "Object Transforms")
+        paint(fc)
         # assigning the action again makes Blender evaluate the new property from now on
         ad = ob.animation_data
         act, slot = ad.action, ad.action_slot
@@ -60,6 +61,16 @@ def fcurve(ob, bone, create=False):
         if slot is not None and ad.action_slot != slot:
             ad.action_slot = slot
     return fc
+
+
+COLOR = (0x31 / 255, 0x0D / 255, 0x6E / 255)     # #310D6E
+
+
+def paint(fc):
+    """Path Progress gets its own color in the Graph Editor (unless you picked one)."""
+    if fc is not None and fc.color_mode != "CUSTOM":
+        fc.color_mode = "CUSTOM"
+        fc.color = COLOR
 
 
 def key_range(fc):

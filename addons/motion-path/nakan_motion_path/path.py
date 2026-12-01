@@ -303,6 +303,7 @@ def ensure_progress(cob):
     fc = progress.fcurve(ob, bone)
     if fc is not None and len(fc.keyframe_points):
         progress.ensure_prop(ob, bone)
+        progress.paint(fc)
         return fc
     sp = next((x for x in cob.data.splines if x.type == "BEZIER"), None)
     legacy = stored_frames(cob) is not None
