@@ -180,14 +180,14 @@ def world_to_local(ob, bone, P):
     return Q - np.array(ob.delta_location)
 
 
-def write_location(ob, bone, frames, P_world, clear=None):
-    """Replace the location keys inside the frame range (and `clear`) with one key per frame."""
-    vals = world_to_local(ob, bone, P_world)
+def write_channels(fcs, frames, vals, clear=None):
+    """Replace the keys of these F-Curves inside the frame range (and `clear`) with one
+    linear key per frame (vals[:, i] for fcs[i]). Hidden in the Graph Editor."""
     frames = np.asarray(frames, float)
     f0, f1 = frames.min(), frames.max()
     if clear is not None:
         f0, f1 = min(f0, clear[0]), max(f1, clear[1])
-    for i, fc in enumerate(location_fcurves(ob, bone, create=True)):
+    for i, fc in enumerate(fcs):
         kp = fc.keyframe_points
         n = len(kp)
         co = np.empty(n * 2); kp.foreach_get("co", co); co = co.reshape(-1, 2)
@@ -206,6 +206,145 @@ def write_location(ob, bone, frames, P_world, clear=None):
         kp.foreach_set("handle_left", hl.ravel()); kp.foreach_set("handle_right", hr.ravel())
         fc.hide = True          # one key per frame, written by the path: the Graph Editor shows Path Progress
         fc.update()
+
+
+def write_location(ob, bone, frames, P_world, clear=None):
+    """Replace the location keys inside the frame range (and `clear`) with one key per frame."""
+    write_channels(location_fcurves(ob, bone, create=True), frames, world_to_local(ob, bone, P_world), clear)
+
+
+# ------------------------------------------------------------------ rotation (Follow Curve)
+AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1),
+        "-X": (-1, 0, 0), "-Y": (0, -1, 0), "-Z": (0, 0, -1)}
+
+
+def rotation_channel(ob, bone):
+    """(data path, channel count, rotation mode) of the target's rotation."""
+    t = ob.pose.bones[bone] if bone else ob
+    mode = t.rotation_mode
+    pre = f'pose.bones["{bone}"].' if bone else ""
+    if mode == "QUATERNION":
+        return pre + "rotation_quaternion", 4, mode
+    if mode == "AXIS_ANGLE":
+        return pre + "rotation_axis_angle", 4, mode
+    return pre + "rotation_euler", 3, mode
+
+
+def rotation_fcurves(ob, bone, create=False):
+    cb = channelbag(ob, create)
+    dp, n, _mode = rotation_channel(ob, bone)
+    if cb is None:
+        return [None] * n
+    out = []
+    for i in range(n):
+        fc = cb.fcurves.find(dp, index=i)
+        if fc is None and create:
+            fc = cb.fcurves.new(dp, index=i, group_name=bone or "Object Transforms")
+        out.append(fc)
+    return out
+
+
+def _orthonormal(M3):
+    u, _s, vt = np.linalg.svd(np.asarray(M3, float))
+    R = u @ vt
+    if np.linalg.det(R) < 0:
+        u[:, -1] *= -1
+        R = u @ vt
+    return R
+
+
+def follow_rotations(ob, bone, tangents, up, forward_axis="Y", up_axis="Z", offset=None):
+    """World tangents (F,3) and an up vector (world) → rotation channel values (F, C) for
+    the target, so its forward axis points along the path and its up axis toward `up`.
+    `offset` (3x3) is an extra rotation in the target's own axes."""
+    import mathutils
+    T = np.asarray(tangents, float)
+    up = np.asarray(up, float)
+    up = up / max(np.linalg.norm(up), 1e-12)
+    ef = np.array(AXES[forward_axis], float)
+    eu = np.array(AXES[up_axis], float)
+    if abs(ef @ eu) > 0.5:                              # same axis: take another up
+        eu = np.array((0, 0, 1.0)) if abs(ef[2]) < 0.5 else np.array((0, 1.0, 0))
+    es = np.cross(ef, eu)
+    E = np.stack([ef, eu, es], axis=1)                  # local axes as columns
+    D = np.asarray(drive_matrix(ob, bone), float)
+    Dinv = _orthonormal(D[:3, :3]).T
+    _dp, nch, mode = rotation_channel(ob, bone)
+    out = np.empty((len(T), nch))
+    prev_t, prev_side = None, None
+    prev_q, prev_e = None, None
+    # tangents that vanish (holds) take the nearest real one
+    good = np.linalg.norm(T, axis=1) > 1e-9
+    if not good.any():
+        T = np.tile(np.array([0, 1.0, 0]), (len(T), 1))
+        good[:] = True
+    idx = np.nonzero(good)[0]
+    for i in range(len(T)):
+        t = T[i] if good[i] else T[idx[np.argmin(np.abs(idx - i))]]
+        t = t / np.linalg.norm(t)
+        side = np.cross(t, up)
+        if np.linalg.norm(side) < 1e-4:                 # going straight up/down: keep the last side
+            side = prev_side if prev_side is not None else np.cross(t, np.array([1.0, 0, 0]))
+            if np.linalg.norm(side) < 1e-6:
+                side = np.cross(t, np.array([0, 1.0, 0]))
+        side /= np.linalg.norm(side)
+        u = np.cross(side, t)
+        prev_side = side
+        W = np.stack([t, u, np.cross(t, u)], axis=1)    # where the local axes go, in the world
+        R = W @ E.T
+        if offset is not None:
+            R = R @ offset
+        B = mathutils.Matrix((Dinv @ R).tolist())
+        if mode in ("QUATERNION", "AXIS_ANGLE"):
+            q = B.to_quaternion()
+            if prev_q is not None and prev_q.dot(q) < 0:
+                q.negate()
+            prev_q = q
+            if mode == "QUATERNION":
+                out[i] = (q.w, q.x, q.y, q.z)
+            else:
+                ax, ang = q.to_axis_angle()
+                out[i] = (ang, ax.x, ax.y, ax.z)
+        else:
+            e = B.to_euler(mode, prev_e) if prev_e is not None else B.to_euler(mode)
+            prev_e = e
+            out[i] = (e.x, e.y, e.z)
+    return out
+
+
+def write_rotation(ob, bone, frames, values, clear=None):
+    write_channels(rotation_fcurves(ob, bone, create=True), frames, values, clear)
+
+
+def restore_rotation(ob, bone, backup, clear):
+    """Follow Curve turned off: the rotation keys the path wrote go away; the ones you had
+    before (in the backup) come back."""
+    dp, nch, _mode = rotation_channel(ob, bone)
+    dst = rotation_fcurves(ob, bone)
+    src = None
+    ad = ob.animation_data
+    if backup is not None and ad is not None and ad.action_slot is not None:
+        slot = backup.slots.get(ad.action_slot.identifier)
+        if slot is not None:
+            src = anim_utils.action_get_channelbag_for_slot(backup, slot)
+    for i, d in enumerate(dst):
+        if d is None:
+            continue
+        s = src.fcurves.find(dp, index=i) if src is not None else None
+        d.hide = False
+        if s is not None and len(s.keyframe_points):
+            d.keyframe_points.clear()
+            n = len(s.keyframe_points)
+            d.keyframe_points.add(n)
+            for key in ("co", "handle_left", "handle_right"):
+                a = np.empty(n * 2); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
+            for key in ("interpolation", "handle_left_type", "handle_right_type", "easing"):
+                a = np.empty(n, np.int32); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
+        else:
+            kp = d.keyframe_points
+            for k in [k for k in kp if clear[0] - 0.5 <= k.co.x <= clear[1] + 0.5][::-1]:
+                kp.remove(k)
+        d.update()
 
 
 def backup_action(ob):
@@ -246,11 +385,12 @@ def restore_location(ob, bone, backup):
     return True
 
 
-def write_baked(ob, bone, f0, fits, values, clear):
+def write_baked(ob, bone, f0, fits, values, clear, fcs=None):
     """Replace the location keys inside `clear` with Bezier keys from core.smart_bake.
     fits[c] = (key indices, left slopes, right slopes); values[:, c] = value per frame
     (index 0 = frame f0). Returns the key count per channel."""
-    fcs = location_fcurves(ob, bone, create=True)
+    if fcs is None:
+        fcs = location_fcurves(ob, bone, create=True)
     counts = []
     for c, fc in enumerate(fcs):
         keys, sl, sr = fits[c]

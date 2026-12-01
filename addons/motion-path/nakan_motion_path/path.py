@@ -184,6 +184,16 @@ def evaluate(cob):
     return frames, pos, D, tan
 
 
+def follow_values(cob, tangents):
+    """Rotation channel values per frame for Follow Curve (forward along the path, up toward
+    the curve's own Z, plus the Rotation Offset)."""
+    import mathutils
+    s = cob.nkpath
+    up = np.array(cob.matrix_world)[:3, 2]
+    off = np.array(mathutils.Euler(s.rotation_offset).to_matrix())
+    return anim.follow_rotations(s.target, s.bone, tangents, up, s.forward_axis, s.up_axis, off)
+
+
 def ensure_progress(cob):
     """The target gets its Progress curve the first time: from the old timing for paths made
     before 2.0, otherwise 0 → 100 % over the frame range."""
@@ -305,6 +315,8 @@ def sync(cob):
         if s.written_end > s.written_start:
             lo = min(lo, s.written_start); hi = max(hi, s.written_end)
         anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
+        if s.follow_curve:
+            anim.write_rotation(s.target, s.bone, frames, follow_values(cob, _tan), clear=(lo, hi))
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
         # a single key has no range: keep the last real one (used if every key is deleted)
         if frames[-1] > frames[0] and (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
@@ -558,6 +570,9 @@ def create(context, ob, bone, start, end, control="KEYS", detail=1.0, smooth=1.0
     return cob, linked, len(P)
 
 
+ROT_TOL = 0.002        # rotation bake tolerance (radians, or quaternion units)
+
+
 def bake(cob, tol, merge):
     """Smart bake: the fewest Bezier keys that stay within `tol` of the path's animation.
     The curve stops driving (it stays as a reference). Returns key counts per channel."""
@@ -578,10 +593,19 @@ def bake(cob, tol, merge):
     lo, hi = int(full[0]), int(full[-1])
     if s.written_end > s.written_start:
         lo, hi = min(lo, s.written_start), max(hi, s.written_end)
+    rot = None
+    if s.follow_curve:
+        tan = np.gradient(pos, axis=0)
+        tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
+        rvals = follow_values(cob, tan)
+        rot = (rvals, core.smart_bake(rvals, ROT_TOL, merge))
     global _busy
     _busy = True
     try:
         counts = anim.write_baked(s.target, s.bone, f0, fits, vals, (lo, hi))
+        if rot is not None:
+            anim.write_baked(s.target, s.bone, f0, rot[1], rot[0], (lo, hi),
+                             fcs=anim.rotation_fcurves(s.target, s.bone, create=True))
         s.linked = False
     finally:
         _busy = False

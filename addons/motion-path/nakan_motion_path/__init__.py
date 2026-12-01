@@ -33,6 +33,15 @@ def _frames_changed(self, context):
     _resync(self, context)
 
 
+def _follow_changed(self, context):
+    ob = self.id_data
+    if not (isinstance(ob, bpy.types.Object) and self.is_path and self.target is not None):
+        return
+    if not self.follow_curve and self.written_end > self.written_start:
+        anim.restore_rotation(self.target, self.bone, self.rough_action, (self.written_start, self.written_end))
+    _resync(self, context)
+
+
 def _mark_changed(self, context):
     ob = self.id_data
     if isinstance(ob, bpy.types.Object) and ob.nkpath.is_path and path.can_drive(ob):
@@ -75,6 +84,17 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
     edit_from_target: BoolProperty(name="Edit from Target", default=True,
                                    description=("Moving the object/bone by hand (Object or Pose Mode) edits the path: "
                                                 "the point on that frame moves, or a new point is made on that frame"))
+    follow_curve: BoolProperty(name="Follow Curve", default=False, update=_follow_changed,
+                               description=("The target turns with the path: its forward axis points where it goes, its "
+                                            "up axis toward the curve's Z. Off: your own rotation keys come back"))
+    forward_axis: EnumProperty(name="Forward", default="Y", update=_resync, items=[
+        ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("-X", "-X", ""), ("-Y", "-Y", ""), ("-Z", "-Z", "")],
+        description="Axis of the target that points along the path")
+    up_axis: EnumProperty(name="Up", default="Z", update=_resync, items=[
+        ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("-X", "-X", ""), ("-Y", "-Y", ""), ("-Z", "-Z", "")],
+        description="Axis of the target that points up (toward the curve's Z)")
+    rotation_offset: FloatVectorProperty(name="Offset", subtype="EULER", size=3, update=_resync,
+                                         description="Extra rotation on top of following the curve (in the target's own axes)")
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
@@ -773,6 +793,31 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         col.operator("nkpath.match_timing", icon="KEYFRAME")
 
 
+class NKPATH_PT_rotation(_PathSub, bpy.types.Panel):
+    bl_label = "Rotation"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(_active_path(context).nkpath, "follow_curve", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        s = _active_path(context).nkpath
+        _wrap(layout, context, "Follow Curve: the target turns with the path, like the Follow Path constraint. "
+              "It's written as rotation keys, so it renders anywhere.", "ORIENTATION_GIMBAL")
+        col = layout.column()
+        col.active = s.follow_curve
+        row = col.row(align=True)
+        row.label(text="Forward")
+        row.prop(s, "forward_axis", text="")
+        row = col.row(align=True)
+        row.label(text="Up")
+        row.prop(s, "up_axis", text="")
+        col.prop(s, "rotation_offset")
+        if s.follow_curve and s.forward_axis.strip("-") == s.up_axis.strip("-"):
+            _wrap(layout, context, "Forward and Up are the same axis: another Up is used.", "ERROR")
+
+
 class NKPATH_PT_marks(_PathSub, bpy.types.Panel):
     bl_label = "Marks"
 
@@ -851,7 +896,7 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
 classes = (NKPATH_Mark, NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
            NKPATH_OT_mark, NKPATH_OT_unmark, NKPATH_OT_select_mark, NKPATH_OT_select_path,
            NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
-           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_marks, NKPATH_PT_bake, NKPATH_PT_options,
+           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_rotation, NKPATH_PT_marks, NKPATH_PT_bake, NKPATH_PT_options,
            NKPATH_PT_shortcuts)
 
 

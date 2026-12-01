@@ -9,6 +9,7 @@ Coming from other animation tools, I missed shaping a trajectory directly. Blend
 - **Curve from movement.** Samples the world position of the active object or pose bone and fits a smooth Bezier curve through your rough poses: one point per location key, or automatic points where the motion bends.
 - **Timing as Progress.** The object or bone gets an animatable **Path Progress** property: 0 % is the first point, 100 % the last. Its curve in the Graph Editor is the whole timing, so you ease, hold, speed up or go back with the keys and handles you already know. Created from your poses, it starts with one key per pose, at its point.
 - **Keeps the places.** Moving points or handles, adding or deleting points: the Progress keys are adjusted so the object keeps passing the same places on the same frames (only the % changes, because the path got longer or shorter). Extruding past the end (or before the start) makes the animation longer: Progress gets a new last key, so the object reaches the new end at the average speed it had.
+- **Follow Curve.** Optional: the target turns with the path, like the Follow Path constraint. Pick which axis points forward and which points up (toward the curve's Z), plus an offset rotation. It's written as rotation keys (baked too), so render farms don't need the add-on. Turn it off and your own rotation keys come back.
 - **Marks.** Select a point in Edit Mode, press **Mark Point**, give it a name and a color. In the Graph Editor you get a line at that point's % and a dot where Progress passes it, with the frame, so you can put the easing exactly there without guessing. It's also a marker in the Timeline, and the panel jumps to it.
 - **Smooth from the start.** A new path already comes with the smoothest handles through your poses (the points stay where you posed them, handy when they're set by the camera framing) and smooth Progress handles, so the speed flows from key to key without overshooting (keys stay on their frames and values). For very rough poses, **Smooth Points** also pulls the points toward their neighbours, keeping every point on its frame. In Edit Mode, only the selected points.
 - **Two-way.** Moving points and handles in Edit Mode rewrites the location keys live, and moving the object or bone by hand (Object or Pose Mode) edits the path: the point on that frame moves, or a new point is made on that frame, and Progress gets a key there. Past the ends, the path grows. Turn it off with **Edit from Target** in Options.
@@ -30,8 +31,9 @@ Paths made with versions before 2.0 (radius easing and Ctrl+T) are turned into P
 6. To mark a point, select it and press **Mark Point** (in **Marks**): type a name, pick a color.
 7. Select the object (or the bone in Pose Mode) and open the Graph Editor. **Path Progress** is its timing: move keys, shape handles, add keys (the Progress slider in the sidebar is keyable with I). The marks show as colored lines at their %, with the frame where Progress passes them. The location keys the path writes are hidden there, so only Progress shows.
 8. Add points with Subdivide or Extrude, or delete them: the rest keeps its timing. You can also go to any frame and move the object or bone: a point is made there and Progress gets a key on that frame.
-9. In **Timing**, **Frame Start / End** stretch the whole timing, **Even Speed** gives constant speed from the first to the last key, and **Match Pose Timing** puts a key on each original pose. **Restore Keys** puts your original keys back.
-10. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. The curve stays as a reference; **Link to Target** makes it drive the animation again.
+9. To make it turn with the path, open **Rotation** and tick it (Follow Curve). Set **Forward** (the axis that points where it goes) and **Up**, and use **Offset** for an extra turn.
+10. In **Timing**, **Frame Start / End** stretch the whole timing, **Even Speed** gives constant speed from the first to the last key, and **Match Pose Timing** puts a key on each original pose. **Restore Keys** puts your original keys back.
+11. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. The curve stays as a reference; **Link to Target** makes it drive the animation again.
 
 ### Starting from a curve you drew
 
@@ -39,6 +41,6 @@ Paths made with versions before 2.0 (radius easing and Ctrl+T) are turned into P
 2. In the **Motion Path** tab, press **Make Motion Path**. The object goes from 0 to 100 % over the scene range. If it has a parent, the curve is parented to it as well, keeping its current shape.
 3. Or convert the curve alone, then pick a **Target** in the panel and press **Link to Target**.
 
-Only location is driven by the curve: rotation is not touched.
+The curve drives location; rotation only with **Follow Curve** on.
 
 Requires Blender 4.4 or newer. Install the `.zip` from Releases with **Edit > Preferences > Get Extensions > ▾ > Install from Disk**.
