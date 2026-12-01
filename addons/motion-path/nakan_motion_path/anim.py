@@ -17,6 +17,28 @@ def target_from_context(context):
     return ob, ""
 
 
+def _sel_owner(ob, name):
+    """Where a bone's selection lives: the pose bone (Blender 5) or the bone (before)."""
+    pb = ob.pose.bones.get(name) if ob.pose else None
+    if pb is not None and "select" in pb.bl_rna.properties:
+        return pb
+    return ob.data.bones.get(name)
+
+
+def bone_selected(ob, name):
+    o = _sel_owner(ob, name)
+    return bool(o is not None and o.select)
+
+
+def select_only_bone(ob, name):
+    for b in ob.data.bones:
+        o = _sel_owner(ob, b.name)
+        if o is not None:
+            o.select = b.name == name
+    if name in ob.data.bones:
+        ob.data.bones.active = ob.data.bones[name]
+
+
 def has_parent(ob, bone):
     if bone:
         pb = ob.pose.bones.get(bone)
@@ -76,6 +98,18 @@ def channelbag(ob, create=False):
     return anim_utils.action_get_channelbag_for_slot(act, slot)
 
 
+def refresh_animation(ob):
+    """New F-Curves are only evaluated once Blender rebuilds the animation relations:
+    assigning the action again does that."""
+    ad = ob.animation_data
+    if ad is None or ad.action is None:
+        return
+    act, slot = ad.action, ad.action_slot
+    ad.action = act
+    if slot is not None and ad.action_slot != slot:
+        ad.action_slot = slot
+
+
 def location_fcurves(ob, bone, create=False):
     cb = channelbag(ob, create)
     if cb is None:
@@ -86,7 +120,10 @@ def location_fcurves(ob, bone, create=False):
         fc = cb.fcurves.find(path, index=i)
         if fc is None and create:
             fc = cb.fcurves.new(path, index=i, group_name=bone or "Object Transforms")
+            made = True
         out.append(fc)
+    if create and locals().get("made"):
+        refresh_animation(ob)
     return out
 
 
@@ -142,7 +179,10 @@ def drive_matrix(ob, bone):
     to world space. Without a parent it is constant; with one it moves with the parent."""
     if bone:
         pb = ob.pose.bones[bone]
-        return np.array(ob.matrix_world @ pb.matrix @ _safe_inv(pb.matrix_basis))
+        # the bone's own space (rest + parent), without its constraints (Follow Curve adds one)
+        import mathutils
+        rest = ob.convert_space(pose_bone=pb, matrix=mathutils.Matrix.Identity(4), from_space="LOCAL", to_space="POSE")
+        return np.array(ob.matrix_world @ rest)
     return np.array(ob.matrix_world @ _safe_inv(ob.matrix_basis))
 
 
@@ -240,7 +280,10 @@ def rotation_fcurves(ob, bone, create=False):
         fc = cb.fcurves.find(dp, index=i)
         if fc is None and create:
             fc = cb.fcurves.new(dp, index=i, group_name=bone or "Object Transforms")
+            made = True
         out.append(fc)
+    if create and locals().get("made"):
+        refresh_animation(ob)
     return out
 
 
@@ -253,11 +296,10 @@ def _orthonormal(M3):
     return R
 
 
-def follow_rotations(ob, bone, tangents, up, forward_axis="Y", up_axis="Z", offset=None):
-    """World tangents (F,3) and an up vector (world) → rotation channel values (F, C) for
-    the target, so its forward axis points along the path and its up axis toward `up`.
-    `offset` (3x3) is an extra rotation in the target's own axes."""
-    import mathutils
+def follow_matrices(ob, bone, tangents, up, forward_axis="Y", up_axis="Z"):
+    """World tangents (F,3) and an up vector (world) → per frame, the rotation (3x3, in the
+    target's own channel space) that points its forward axis along the path and its up
+    axis toward `up`. It acts like a parent's rotation: the target's own rotation goes on top."""
     T = np.asarray(tangents, float)
     up = np.asarray(up, float)
     up = up / max(np.linalg.norm(up), 1e-12)
@@ -265,36 +307,40 @@ def follow_rotations(ob, bone, tangents, up, forward_axis="Y", up_axis="Z", offs
     eu = np.array(AXES[up_axis], float)
     if abs(ef @ eu) > 0.5:                              # same axis: take another up
         eu = np.array((0, 0, 1.0)) if abs(ef[2]) < 0.5 else np.array((0, 1.0, 0))
-    es = np.cross(ef, eu)
-    E = np.stack([ef, eu, es], axis=1)                  # local axes as columns
+    E = np.stack([ef, eu, np.cross(ef, eu)], axis=1)    # local axes as columns
     D = np.asarray(drive_matrix(ob, bone), float)
     Dinv = _orthonormal(D[:3, :3]).T
-    _dp, nch, mode = rotation_channel(ob, bone)
-    out = np.empty((len(T), nch))
-    prev_t, prev_side = None, None
-    prev_q, prev_e = None, None
-    # tangents that vanish (holds) take the nearest real one
     good = np.linalg.norm(T, axis=1) > 1e-9
     if not good.any():
         T = np.tile(np.array([0, 1.0, 0]), (len(T), 1))
         good[:] = True
     idx = np.nonzero(good)[0]
+    out = []
+    prev_side = None
     for i in range(len(T)):
-        t = T[i] if good[i] else T[idx[np.argmin(np.abs(idx - i))]]
+        t = T[i] if good[i] else T[idx[np.argmin(np.abs(idx - i))]]       # holds: nearest real tangent
         t = t / np.linalg.norm(t)
         side = np.cross(t, up)
         if np.linalg.norm(side) < 1e-4:                 # going straight up/down: keep the last side
             side = prev_side if prev_side is not None else np.cross(t, np.array([1.0, 0, 0]))
             if np.linalg.norm(side) < 1e-6:
                 side = np.cross(t, np.array([0, 1.0, 0]))
-        side /= np.linalg.norm(side)
-        u = np.cross(side, t)
+        side = side / np.linalg.norm(side)
         prev_side = side
+        u = np.cross(side, t)
         W = np.stack([t, u, np.cross(t, u)], axis=1)    # where the local axes go, in the world
-        R = W @ E.T
-        if offset is not None:
-            R = R @ offset
-        B = mathutils.Matrix((Dinv @ R).tolist())
+        out.append(Dinv @ W @ E.T)
+    return out
+
+
+def matrices_to_values(mats, mode):
+    """3x3 rotations → channel values for a rotation mode (continuous from frame to frame)."""
+    import mathutils
+    nch = 3 if mode not in ("QUATERNION", "AXIS_ANGLE") else 4
+    out = np.empty((len(mats), nch))
+    prev_q = prev_e = None
+    for i, M in enumerate(mats):
+        B = mathutils.Matrix(np.asarray(M).tolist())
         if mode in ("QUATERNION", "AXIS_ANGLE"):
             q = B.to_quaternion()
             if prev_q is not None and prev_q.dot(q) < 0:
@@ -312,39 +358,111 @@ def follow_rotations(ob, bone, tangents, up, forward_axis="Y", up_axis="Z", offs
     return out
 
 
-def write_rotation(ob, bone, frames, values, clear=None):
-    write_channels(rotation_fcurves(ob, bone, create=True), frames, values, clear)
+# Follow Curve works like a parent turning with the path, so your own rotation keys stay free:
+# - objects in Euler or Quaternion mode: the delta rotation channels (applied before yours);
+# - bones (and Axis Angle objects): a hidden helper empty holds the turn, and a Copy Rotation
+#   constraint ("Path Follow", Before Original, owner local / target world) puts it before your rotation.
+FOLLOW_CONSTRAINT = "Path Follow"
 
 
-def restore_rotation(ob, bone, backup, clear):
-    """Follow Curve turned off: the rotation keys the path wrote go away; the ones you had
-    before (in the backup) come back."""
-    dp, nch, _mode = rotation_channel(ob, bone)
-    dst = rotation_fcurves(ob, bone)
-    src = None
+def follow_uses_delta(ob, bone):
+    return not bone and ob.rotation_mode != "AXIS_ANGLE"
+
+
+def delta_fcurves(ob, create=False):
+    cb = channelbag(ob, create)
+    quat = ob.rotation_mode == "QUATERNION"
+    dp, n = ("delta_rotation_quaternion", 4) if quat else ("delta_rotation_euler", 3)
+    if cb is None:
+        return [None] * n
+    out = []
+    for i in range(n):
+        fc = cb.fcurves.find(dp, index=i)
+        if fc is None and create:
+            fc = cb.fcurves.new(dp, index=i, group_name="Object Transforms")
+            made = True
+        out.append(fc)
+    if create and locals().get("made"):
+        refresh_animation(ob)
+    return out
+
+
+def follow_constraint(ob, bone):
+    owner = ob.pose.bones[bone] if bone else ob
+    return owner.constraints.get(FOLLOW_CONSTRAINT)
+
+
+def ensure_follow_helper(cob, ob, bone):
+    """The hidden empty that turns with the path, and the constraint that uses it."""
+    s = cob.nkpath
+    h = s.follow_helper
+    if h is None or h.name not in bpy.data.objects:
+        h = bpy.data.objects.new(f"{cob.name} · Follow", None)
+        coll = cob.users_collection[0] if cob.users_collection else bpy.context.scene.collection
+        coll.objects.link(h)
+        h.empty_display_size = 0.01
+        h.hide_select = True
+        h.hide_render = True
+        h.rotation_mode = "QUATERNION"
+        s.follow_helper = h
+    try:
+        if h.visible_get():
+            h.hide_set(True)
+    except RuntimeError:
+        pass
+    owner = ob.pose.bones[bone] if bone else ob
+    con = owner.constraints.get(FOLLOW_CONSTRAINT)
+    if con is None:
+        con = owner.constraints.new("COPY_ROTATION")
+        con.name = FOLLOW_CONSTRAINT
+        while owner.constraints.find(con.name) > 0:     # first in the stack
+            owner.constraints.move(owner.constraints.find(con.name), 0)
+    con.target = h
+    con.mix_mode = "BEFORE"
+    con.target_space = "WORLD"           # the helper has no parent: its world turn is the path's turn
+    con.owner_space = "LOCAL"
+    con.use_x = con.use_y = con.use_z = True
+    con.invert_x = con.invert_y = con.invert_z = False
+    return h
+
+
+def write_follow(cob, ob, bone, frames, mats, clear):
+    """Write the path's turn (per frame) where it acts like a parent."""
+    if follow_uses_delta(ob, bone):
+        vals = matrices_to_values(mats, ob.rotation_mode)
+        write_channels(delta_fcurves(ob, create=True), frames, vals, clear)
+        return delta_fcurves(ob), vals
+    h = ensure_follow_helper(cob, ob, bone)
+    vals = matrices_to_values(mats, "QUATERNION")
+    fcs = rotation_fcurves(h, "", create=True)
+    write_channels(fcs, frames, vals, clear)
+    return fcs, vals
+
+
+def remove_follow(cob, ob, bone):
+    """Follow Curve off: the target's rotation is only yours again."""
+    s = cob.nkpath
     ad = ob.animation_data
-    if backup is not None and ad is not None and ad.action_slot is not None:
-        slot = backup.slots.get(ad.action_slot.identifier)
-        if slot is not None:
-            src = anim_utils.action_get_channelbag_for_slot(backup, slot)
-    for i, d in enumerate(dst):
-        if d is None:
-            continue
-        s = src.fcurves.find(dp, index=i) if src is not None else None
-        d.hide = False
-        if s is not None and len(s.keyframe_points):
-            d.keyframe_points.clear()
-            n = len(s.keyframe_points)
-            d.keyframe_points.add(n)
-            for key in ("co", "handle_left", "handle_right"):
-                a = np.empty(n * 2); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
-            for key in ("interpolation", "handle_left_type", "handle_right_type", "easing"):
-                a = np.empty(n, np.int32); s.keyframe_points.foreach_get(key, a); d.keyframe_points.foreach_set(key, a)
-        else:
-            kp = d.keyframe_points
-            for k in [k for k in kp if clear[0] - 0.5 <= k.co.x <= clear[1] + 0.5][::-1]:
-                kp.remove(k)
-        d.update()
+    if not bone and ad is not None and ad.action is not None:
+        cb = channelbag(ob)
+        if cb is not None:
+            for dp in ("delta_rotation_euler", "delta_rotation_quaternion"):
+                for fc in [f for f in cb.fcurves if f.data_path == dp]:
+                    cb.fcurves.remove(fc)
+        ob.delta_rotation_euler = (0, 0, 0)
+        ob.delta_rotation_quaternion = (1, 0, 0, 0)
+    owner = ob.pose.bones.get(bone) if bone else ob
+    if owner is not None:
+        con = owner.constraints.get(FOLLOW_CONSTRAINT)
+        if con is not None:
+            owner.constraints.remove(con)
+    h = s.follow_helper
+    if h is not None:
+        act = h.animation_data.action if h.animation_data else None
+        bpy.data.objects.remove(h)
+        if act is not None and act.users == 0:
+            bpy.data.actions.remove(act)
+        s.follow_helper = None
 
 
 def backup_action(ob):

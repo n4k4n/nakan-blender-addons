@@ -184,14 +184,11 @@ def evaluate(cob):
     return frames, pos, D, tan
 
 
-def follow_values(cob, tangents):
-    """Rotation channel values per frame for Follow Curve (forward along the path, up toward
-    the curve's own Z, plus the Rotation Offset)."""
-    import mathutils
+def follow_matrices(cob, tangents):
+    """Per frame, the turn Follow Curve gives (forward along the path, up toward the curve's Z)."""
     s = cob.nkpath
     up = np.array(cob.matrix_world)[:3, 2]
-    off = np.array(mathutils.Euler(s.rotation_offset).to_matrix())
-    return anim.follow_rotations(s.target, s.bone, tangents, up, s.forward_axis, s.up_axis, off)
+    return anim.follow_matrices(s.target, s.bone, tangents, up, s.forward_axis, s.up_axis)
 
 
 def ensure_progress(cob):
@@ -316,7 +313,7 @@ def sync(cob):
             lo = min(lo, s.written_start); hi = max(hi, s.written_end)
         anim.write_location(s.target, s.bone, frames, pos, clear=(lo, hi))
         if s.follow_curve:
-            anim.write_rotation(s.target, s.bone, frames, follow_values(cob, _tan), clear=(lo, hi))
+            anim.write_follow(cob, s.target, s.bone, frames, follow_matrices(cob, _tan), (lo, hi))
         s.written_start, s.written_end = int(frames[0]), int(frames[-1])
         # a single key has no range: keep the last real one (used if every key is deleted)
         if frames[-1] > frames[0] and (s.frame_start, s.frame_end) != (int(frames[0]), int(frames[-1])):
@@ -597,15 +594,21 @@ def bake(cob, tol, merge):
     if s.follow_curve:
         tan = np.gradient(pos, axis=0)
         tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
-        rvals = follow_values(cob, tan)
-        rot = (rvals, core.smart_bake(rvals, ROT_TOL, merge))
+        mats = follow_matrices(cob, tan)
+        if anim.follow_uses_delta(s.target, s.bone):
+            rvals = anim.matrices_to_values(mats, s.target.rotation_mode)
+            rfcs = lambda: anim.delta_fcurves(s.target, create=True)
+        else:
+            rvals = anim.matrices_to_values(mats, "QUATERNION")
+            h = anim.ensure_follow_helper(cob, s.target, s.bone)
+            rfcs = lambda: anim.rotation_fcurves(h, "", create=True)
+        rot = (rvals, core.smart_bake(rvals, ROT_TOL, merge), rfcs)
     global _busy
     _busy = True
     try:
         counts = anim.write_baked(s.target, s.bone, f0, fits, vals, (lo, hi))
         if rot is not None:
-            anim.write_baked(s.target, s.bone, f0, rot[1], rot[0], (lo, hi),
-                             fcs=anim.rotation_fcurves(s.target, s.bone, create=True))
+            anim.write_baked(s.target, s.bone, f0, rot[1], rot[0], (lo, hi), fcs=rot[2]())
         s.linked = False
     finally:
         _busy = False
@@ -802,3 +805,43 @@ def edit_from_target(cob, scene):
         _busy = False
     sync(cob)
     return True
+
+
+# ------------------------------------------------------------------ the path shows up only with its target
+def _target_selected(cob, context):
+    s = cob.nkpath
+    ob = s.target
+    if ob is None:
+        return False
+    try:
+        if s.bone:
+            if context.mode == "POSE" and context.active_object == ob:
+                return anim.bone_selected(ob, s.bone)
+            return ob.select_get()
+        return ob.select_get()
+    except (ReferenceError, RuntimeError, AttributeError):
+        return False
+
+
+def update_visibility():
+    """Timer: each motion path is shown only while its object/bone (or the path itself) is
+    selected, so the viewport stays clean. Returns the next interval."""
+    try:
+        context = bpy.context
+        vl = context.view_layer
+        active = context.active_object
+    except AttributeError:
+        return 0.3
+    if vl is None:
+        return 0.3
+    for cob in path_objects():
+        s = cob.nkpath
+        if not s.only_with_target or cob.name not in vl.objects:
+            continue
+        try:
+            show = cob == active or cob.select_get() or _target_selected(cob, context)
+            if cob.hide_get() == show:
+                cob.hide_set(not show)
+        except (RuntimeError, ReferenceError):
+            pass
+    return 0.3

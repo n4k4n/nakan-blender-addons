@@ -37,8 +37,8 @@ def _follow_changed(self, context):
     ob = self.id_data
     if not (isinstance(ob, bpy.types.Object) and self.is_path and self.target is not None):
         return
-    if not self.follow_curve and self.written_end > self.written_start:
-        anim.restore_rotation(self.target, self.bone, self.rough_action, (self.written_start, self.written_end))
+    if not self.follow_curve:
+        anim.remove_follow(ob, self.target, self.bone)
     _resync(self, context)
 
 
@@ -85,16 +85,19 @@ class NKPATH_Settings(bpy.types.PropertyGroup):
                                    description=("Moving the object/bone by hand (Object or Pose Mode) edits the path: "
                                                 "the point on that frame moves, or a new point is made on that frame"))
     follow_curve: BoolProperty(name="Follow Curve", default=False, update=_follow_changed,
-                               description=("The target turns with the path: its forward axis points where it goes, its "
-                                            "up axis toward the curve's Z. Off: your own rotation keys come back"))
+                               description=("The target turns with the path, as if parented to something that follows "
+                                            "it: its forward axis points where it goes, its up axis toward the curve's Z. "
+                                            "Your own rotation stays free to animate on top"))
     forward_axis: EnumProperty(name="Forward", default="Y", update=_resync, items=[
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("-X", "-X", ""), ("-Y", "-Y", ""), ("-Z", "-Z", "")],
         description="Axis of the target that points along the path")
     up_axis: EnumProperty(name="Up", default="Z", update=_resync, items=[
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("-X", "-X", ""), ("-Y", "-Y", ""), ("-Z", "-Z", "")],
         description="Axis of the target that points up (toward the curve's Z)")
-    rotation_offset: FloatVectorProperty(name="Offset", subtype="EULER", size=3, update=_resync,
-                                         description="Extra rotation on top of following the curve (in the target's own axes)")
+    only_with_target: BoolProperty(name="Show Only With Target", default=True,
+                                   description="The path is hidden until its object or bone is selected, so the viewport stays clean")
+    follow_helper: PointerProperty(type=bpy.types.Object, name="Follow Helper",
+                                   description="Hidden empty that turns with the path (bones, Axis Angle objects)")
     written_start: IntProperty(default=0)
     written_end: IntProperty(default=0)
     key_times: StringProperty(default="", description="Frames of the original poses (one per point)")
@@ -577,9 +580,7 @@ class NKPATH_OT_select_target(bpy.types.Operator):
         context.view_layer.objects.active = ob
         if c.nkpath.bone and ob.type == "ARMATURE":
             bpy.ops.object.mode_set(mode="POSE")
-            for b in ob.data.bones:
-                b.select = b.name == c.nkpath.bone
-            ob.data.bones.active = ob.data.bones.get(c.nkpath.bone)
+            anim.select_only_bone(ob, c.nkpath.bone)
         return {"FINISHED"}
 
 
@@ -628,6 +629,58 @@ def draw_progress(layout, context, c):
             op = r.operator("nkpath.select_mark", text=f"{m.name}  ·  {'—' if not np.isfinite(f) else f'{f:.0f}'}",
                             icon="MARKER_HLT")
             op.index = i
+
+
+def _edit_path_target(context):
+    """(path, going_in): from the object/bone into its path's Edit Mode, or back out."""
+    c = _active_path(context)
+    if c is not None and c.nkpath.target is not None:
+        return c, False
+    ob, bone = anim.target_from_context(context)
+    if ob is not None and context.mode in {"OBJECT", "POSE"}:
+        p = path_for(ob, bone)
+        if p is not None:
+            return p, True
+    return None, False
+
+
+class NKPATH_OT_edit_path(bpy.types.Operator):
+    bl_idname = "nkpath.edit_path"
+    bl_label = "Edit Path"
+    bl_description = ("From the object or bone: straight into its motion path's Edit Mode. From the path: back to "
+                      "the object or bone (Pose Mode for bones), selected")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return _edit_path_target(context)[0] is not None
+
+    def execute(self, context):
+        c, going_in = _edit_path_target(context)
+        vl = context.view_layer
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for o in context.selected_objects:
+            o.select_set(False)
+        if going_in:
+            try:
+                c.hide_set(False)
+            except RuntimeError:
+                self.report({"WARNING"}, "The path is not in this view layer.")
+                return {"CANCELLED"}
+            c.select_set(True)
+            vl.objects.active = c
+            bpy.ops.object.mode_set(mode="EDIT")
+            return {"FINISHED"}
+        s = c.nkpath
+        ob = s.target
+        ob.hide_set(False)
+        ob.select_set(True)
+        vl.objects.active = ob
+        if s.bone and ob.type == "ARMATURE":
+            bpy.ops.object.mode_set(mode="POSE")
+            anim.select_only_bone(ob, s.bone)
+        return {"FINISHED"}
 
 
 class NKPATH_OT_select_path(bpy.types.Operator):
@@ -689,7 +742,9 @@ class NKPATH_PT_main(bpy.types.Panel):
             box.label(text=anim.label(ob, bone), icon="BONE_DATA" if bone else "OBJECT_DATA")
             _wrap(box, context, f"Follows {c.name}. Animate Progress (0–100 %) to set the timing; edit its curve in the Graph Editor.", "CON_FOLLOWPATH")
             draw_progress(box, context, c)
-            layout.operator("nkpath.select_path", icon="CURVE_BEZCURVE")
+            row = layout.row()
+            row.scale_y = 1.2
+            row.operator("nkpath.edit_path", text="Edit Path  (Alt+Tab)", icon="EDITMODE_HLT")
             return
         box = layout.box()
         box.label(text=anim.label(ob, bone), icon="BONE_DATA" if bone else "OBJECT_DATA")
@@ -740,6 +795,11 @@ class NKPATH_PT_main(bpy.types.Panel):
                 _wrap(box, context, "It has a parent: the curve will be parented to it too and keep its current shape.")
             elif s.space == "PARENT":
                 _wrap(box, context, "It has no parent anymore: the curve will be unparented and keep its current shape.")
+        if s.target is not None:
+            row = layout.row()
+            row.scale_y = 1.2
+            label = f"Back to {s.bone or s.target.name}  (Alt+Tab)"
+            row.operator("nkpath.edit_path", text=label, icon="LOOP_BACK")
         row = layout.row(align=True)
         row.operator("nkpath.select_target", icon="RESTRICT_SELECT_OFF")
         if s.linked and s.rough_action is not None:
@@ -803,8 +863,8 @@ class NKPATH_PT_rotation(_PathSub, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         s = _active_path(context).nkpath
-        _wrap(layout, context, "Follow Curve: the target turns with the path, like the Follow Path constraint. "
-              "It's written as rotation keys, so it renders anywhere.", "ORIENTATION_GIMBAL")
+        _wrap(layout, context, "Follow Curve: the target turns with the path, as if parented to something "
+              "that follows it. Its own rotation stays free: animate it on top.", "ORIENTATION_GIMBAL")
         col = layout.column()
         col.active = s.follow_curve
         row = col.row(align=True)
@@ -813,7 +873,11 @@ class NKPATH_PT_rotation(_PathSub, bpy.types.Panel):
         row = col.row(align=True)
         row.label(text="Up")
         row.prop(s, "up_axis", text="")
-        col.prop(s, "rotation_offset")
+        if s.follow_curve and s.target is not None:
+            if anim.follow_uses_delta(s.target, s.bone):
+                _wrap(layout, context, "Stored in the object's Delta Rotation.", "INFO")
+            else:
+                _wrap(layout, context, "Stored in a hidden helper, used by the \"Path Follow\" constraint.", "INFO")
         if s.follow_curve and s.forward_axis.strip("-") == s.up_axis.strip("-"):
             _wrap(layout, context, "Forward and Up are the same axis: another Up is used.", "ERROR")
 
@@ -875,6 +939,7 @@ class NKPATH_PT_options(_PathSub, bpy.types.Panel):
         s = _active_path(context).nkpath
         col = layout.column(align=True)
         col.prop(s, "show_frames", text="Show Frame Dots")
+        col.prop(s, "only_with_target")
         col.prop(s, "live")
         col.prop(s, "edit_from_target")
         layout.operator("nkpath.update", icon="FILE_REFRESH")
@@ -887,6 +952,7 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
     def draw(self, context):
         col = self.layout.column(align=True)
         for icon, text in (("EDITMODE_HLT", "Tab: edit points and handles"),
+                           ("EDITMODE_HLT", "Alt+Tab: object/bone ↔ its path"),
                            ("GRAPH", "Graph Editor: Path Progress = timing"),
                            ("KEY_HLT", "I over Progress: key it"),
                            ("MARKER_HLT", "Mark Point: see it in the Graph Editor")):
@@ -894,10 +960,13 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
 
 
 classes = (NKPATH_Mark, NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
-           NKPATH_OT_mark, NKPATH_OT_unmark, NKPATH_OT_select_mark, NKPATH_OT_select_path,
+           NKPATH_OT_mark, NKPATH_OT_unmark, NKPATH_OT_select_mark, NKPATH_OT_select_path, NKPATH_OT_edit_path,
            NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
            NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_rotation, NKPATH_PT_marks, NKPATH_PT_bake, NKPATH_PT_options,
            NKPATH_PT_shortcuts)
+
+
+_keymaps = []
 
 
 def register():
@@ -906,11 +975,27 @@ def register():
     bpy.types.Object.nkpath = PointerProperty(type=NKPATH_Settings)
     if path.on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(path.on_depsgraph_update)
+    wm = bpy.context.window_manager
+    kc = wm.keyconfigs.addon if wm else None
+    if kc is not None:
+        for name, space in (("Object Mode", "EMPTY"), ("Pose", "EMPTY"), ("Curve", "EMPTY")):
+            km = kc.keymaps.new(name=name, space_type=space)
+            _keymaps.append((km, km.keymap_items.new("nkpath.edit_path", "TAB", "PRESS", alt=True)))
+    if not bpy.app.timers.is_registered(path.update_visibility):
+        bpy.app.timers.register(path.update_visibility, first_interval=0.5, persistent=True)
     overlay.enable()
 
 
 def unregister():
     overlay.disable()
+    if bpy.app.timers.is_registered(path.update_visibility):
+        bpy.app.timers.unregister(path.update_visibility)
+    for km, kmi in _keymaps:
+        try:
+            km.keymap_items.remove(kmi)
+        except Exception:
+            pass
+    _keymaps.clear()
     if path.on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(path.on_depsgraph_update)
     del bpy.types.Object.nkpath
