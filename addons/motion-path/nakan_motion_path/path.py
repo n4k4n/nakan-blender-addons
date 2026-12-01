@@ -414,10 +414,9 @@ def on_depsgraph_update(scene, depsgraph):
                     continue
             except Exception as e:          # never break the user's transform
                 print("Motion Path: edit from target failed:", e)
-        if cob.data.name in changed_curves or cob.name in changed_objects:
-            # a curve that only moved with its parent (playback, posing the parent) is skipped
-            if _sig.get(cob.name) == signature(cob):
-                continue
+        # the curve changed (edited, extruded, moved...). A curve that only moved with its
+        # parent (playback, posing the parent) keeps its signature and is skipped
+        if _sig.get(cob.name) != signature(cob):
             sync(cob)
 
 
@@ -736,7 +735,7 @@ def edit_from_target(cob, scene):
                 P = np.vstack([pl, P]); HL = np.vstack([hl, HL]); HR = np.vstack([hr, HR])
                 k = 0
             _rebuild_spline(cob, P, HL, HR, ones(n + 1), zeros(n + 1))
-            progress.remap(cob, ob, bone)              # the old part kept its shape: keys stay
+            progress.remap(cob, ob, bone, extend=False)  # the old part kept its shape: keys stay
             progress.set_key(fc, f, 100.0 if end else 0.0)
             P = None
         else:

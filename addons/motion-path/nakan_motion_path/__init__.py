@@ -201,6 +201,53 @@ class NKPATH_OT_even_speed(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class NKPATH_OT_smooth_progress(bpy.types.Operator):
+    bl_idname = "nkpath.smooth_progress"
+    bl_label = "Smooth Progress"
+    bl_description = ("Smooth the handles of the Path Progress curve so the speed flows from key to key, without "
+                      "overshooting. The keys stay on their frames and values. With keys selected in the Graph "
+                      "Editor, only those")
+    bl_options = {"REGISTER", "UNDO"}
+
+    strength: FloatProperty(name="Strength", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
+                            description="0 = handles as they were, 1 = the smoothest")
+    only_selected: BoolProperty(name="Only Selected Keys", default=True,
+                                description="With keys selected, only their handles change (the others stay as they are)")
+    keep_ends: BoolProperty(name="Keep Start and End", default=True,
+                            description="The first and last keys keep their handles (how the move starts and stops)")
+
+    @staticmethod
+    def _path(context):
+        c = _active_path(context)
+        if c is None:
+            ob, bone = anim.target_from_context(context)
+            if ob is not None:
+                c = path_for(ob, bone)
+        return c if c is not None and path.can_drive(c) else None
+
+    @classmethod
+    def poll(cls, context):
+        return cls._path(context) is not None
+
+    def execute(self, context):
+        c = self._path(context)
+        s = c.nkpath
+        fc = progress.fcurve(s.target, s.bone)
+        if fc is None or len(fc.keyframe_points) < 2:
+            self.report({"WARNING"}, "Path Progress needs at least 2 keys.")
+            return {"CANCELLED"}
+        n = progress.smooth_fcurve(fc, self.strength, self.only_selected, self.keep_ends)
+        path.sync(c)
+        self.report({"INFO"}, f"Smoothed the handles of {n} Progress keys. Keys kept in place.")
+        return {"FINISHED"}
+
+
+def _graph_key_menu(self, context):
+    if NKPATH_OT_smooth_progress.poll(context):
+        self.layout.separator()
+        self.layout.operator("nkpath.smooth_progress", icon="IPO_BEZIER")
+
+
 class NKPATH_OT_match_timing(bpy.types.Operator):
     bl_idname = "nkpath.match_timing"
     bl_label = "Match Pose Timing"
@@ -661,6 +708,7 @@ class NKPATH_PT_main(bpy.types.Panel):
             box.label(text=anim.label(ob, bone), icon="BONE_DATA" if bone else "OBJECT_DATA")
             _wrap(box, context, f"Follows {c.name}. Animate Progress (0–100 %) to set the timing; edit its curve in the Graph Editor.", "CON_FOLLOWPATH")
             draw_progress(box, context, c)
+            layout.operator("nkpath.smooth_progress", icon="IPO_BEZIER")
             layout.operator("nkpath.select_path", icon="CURVE_BEZCURVE")
             return
         box = layout.box()
@@ -762,6 +810,7 @@ class NKPATH_PT_timing(_PathSub, bpy.types.Panel):
         col.prop(s, "frame_start", text="Frame Start")
         col.prop(s, "frame_end", text="End")
         col = layout.column(align=True)
+        col.operator("nkpath.smooth_progress", icon="IPO_BEZIER")
         col.operator("nkpath.even_speed", icon="IPO_LINEAR")
         col.operator("nkpath.match_timing", icon="KEYFRAME")
 
@@ -841,7 +890,7 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
             col.label(text=text, icon=icon)
 
 
-classes = (NKPATH_Mark, NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
+classes = (NKPATH_Mark, NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_smooth_progress, NKPATH_OT_match_timing,
            NKPATH_OT_mark, NKPATH_OT_unmark, NKPATH_OT_select_mark, NKPATH_OT_select_path,
            NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
            NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_marks, NKPATH_PT_bake, NKPATH_PT_options,
@@ -854,11 +903,16 @@ def register():
     bpy.types.Object.nkpath = PointerProperty(type=NKPATH_Settings)
     if path.on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(path.on_depsgraph_update)
+    bpy.types.GRAPH_MT_key.append(_graph_key_menu)
     overlay.enable()
 
 
 def unregister():
     overlay.disable()
+    try:
+        bpy.types.GRAPH_MT_key.remove(_graph_key_menu)
+    except Exception:
+        pass
     if path.on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(path.on_depsgraph_update)
     del bpy.types.Object.nkpath

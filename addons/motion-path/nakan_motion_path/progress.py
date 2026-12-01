@@ -250,7 +250,7 @@ def match_points(oldP, newP, tol=1e-5):
     return out
 
 
-def remap(cob, ob, bone):
+def remap(cob, ob, bone, extend=True):
     """The curve changed since the last sync: adjust the Progress keys so the target keeps
     passing the same places on the same frames. Same number of points: each key keeps its
     place between the same two points (by length). Points added or deleted: each key goes
@@ -299,6 +299,8 @@ def remap(cob, ob, bone):
         fc.update()
     if not same:
         m = match_points(old[0], new[0])
+        if extend and fc is not None and len(fc.keyframe_points) >= 1:
+            _extend_ends(fc, A, B, m)
         marks = cob.nkpath.marks
         for i in range(len(marks) - 1, -1, -1):
             k = marks[i].vertex
@@ -309,6 +311,31 @@ def remap(cob, ob, bone):
                 marks[i].vertex = nk
     store_shape(cob, new)
     return True
+
+
+def _extend_ends(fc, A, B, m):
+    """Points added past the end (extrude): the animation gets longer, reaching the new end
+    at the average speed it had; the same before the start."""
+    kp = fc.keyframe_points
+    n = len(kp)
+    co = np.empty(n * 2); kp.foreach_get("co", co); co = co.reshape(-1, 2)
+    x0, x1 = float(co[:, 0].min()), float(co[:, 0].max())
+    speed = A.total / max(x1 - x0, 1.0)              # path length per frame, on average
+    last, first = int(m[-1]), int(m[0])
+    auto = kp[0].bl_rna.properties["handle_left_type"].enum_items["AUTO_CLAMPED"].value
+    if 0 <= last < B.K - 1:
+        extra = max((B.total - B.S[last]) / max(speed, 1e-9), 1.0)
+        i = int(np.argmax(co[:, 0]))
+        kp[i].handle_left_type = kp[i].handle_right_type = "AUTO_CLAMPED"
+        p = kp.insert(round(x1 + extra), 100.0)
+        p.interpolation = "BEZIER"
+    if first > 0:
+        extra = max(B.S[first] / max(speed, 1e-9), 1.0)
+        i = int(np.argmin(co[:, 0]))
+        kp[i].handle_left_type = kp[i].handle_right_type = "AUTO_CLAMPED"
+        p = kp.insert(round(x0 - extra), 0.0)
+        p.interpolation = "BEZIER"
+    fc.update()
 
 
 def set_key(fc, frame, value):
@@ -370,3 +397,89 @@ def update_markers(cob, D):
                 m.marker = tm.name
             if tm.frame != int(round(f)):
                 tm.frame = int(round(f))
+
+
+# ------------------------------------------------------------------ smoothing the timing
+def smooth_slopes(x, y, fixed, keep_ends=True):
+    """Slopes (value per frame) at each key for the smoothest timing through the keys: a
+    cubic spline with continuous acceleration, kept from overshooting (Progress never goes
+    back between two keys that go forward). `fixed` = keys whose slope stays."""
+    x = np.asarray(x, float); y = np.asarray(y, float)
+    n = len(x)
+    h = np.maximum(np.diff(x), 1e-9)
+    d = np.diff(y) / h
+    A = np.zeros((n, n)); b = np.zeros(n)
+    for i in range(n):
+        if fixed[i] or (keep_ends and i in (0, n - 1)):
+            A[i, i] = 1.0; b[i] = np.nan          # filled by the caller's current slope
+            continue
+        if i == 0:
+            A[i, 0], A[i, 1], b[i] = 2.0, 1.0, 3.0 * d[0]
+        elif i == n - 1:
+            A[i, n - 2], A[i, n - 1], b[i] = 1.0, 2.0, 3.0 * d[-1]
+        else:
+            A[i, i - 1] = 1.0 / h[i - 1]
+            A[i, i] = 2.0 * (1.0 / h[i - 1] + 1.0 / h[i])
+            A[i, i + 1] = 1.0 / h[i]
+            b[i] = 3.0 * (d[i - 1] / h[i - 1] + d[i] / h[i])
+    return A, b, d, h
+
+
+def smooth_fcurve(fc, strength=1.0, only_selected=True, keep_ends=True):
+    """Smooth the handles of the Progress keys: the keys stay on their frames and values,
+    only the handles change so the speed flows from key to key. Returns how many keys."""
+    kp = fc.keyframe_points
+    n = len(kp)
+    if n < 2:
+        return 0
+    co = np.empty(n * 2); kp.foreach_get("co", co); co = co.reshape(-1, 2)
+    hl = np.empty(n * 2); kp.foreach_get("handle_left", hl); hl = hl.reshape(-1, 2)
+    hr = np.empty(n * 2); kp.foreach_get("handle_right", hr); hr = hr.reshape(-1, 2)
+    sel = np.zeros(n, bool); kp.foreach_get("select_control_point", sel)
+    x, y = co[:, 0], co[:, 1]
+    # current slope at each key (average of both handles)
+    def slope(hx, hy):
+        dx = hx - x
+        return np.where(np.abs(dx) > 1e-9, (hy - y) / np.where(np.abs(dx) > 1e-9, dx, 1.0), 0.0)
+    cur = 0.5 * (slope(hl[:, 0], hl[:, 1]) + slope(hr[:, 0], hr[:, 1]))
+    it = np.empty(n, np.int32); kp.foreach_get("interpolation", it)
+    movable = sel.copy() if (only_selected and sel.any()) else np.ones(n, bool)
+    if not movable.any():
+        return 0
+    A, b, d, h = smooth_slopes(x, y, ~movable, keep_ends)
+    known = np.isnan(b)
+    b[known] = cur[known]
+    m = np.linalg.solve(A, b)
+    # no overshoot: flat where the timing holds or turns, limited elsewhere (Fritsch–Carlson)
+    for i in range(n):
+        if known[i]:
+            continue
+        nb = [d[j] for j in (i - 1, i) if 0 <= j < n - 1]
+        if any(abs(v) < 1e-9 for v in nb) or (len(nb) == 2 and nb[0] * nb[1] < 0):
+            m[i] = 0.0
+        elif nb and np.sign(m[i]) != np.sign(nb[0]):
+            m[i] = 0.0
+    for k in range(n - 1):
+        if abs(d[k]) < 1e-9:
+            continue
+        a, bb = m[k] / d[k], m[k + 1] / d[k]
+        r = a * a + bb * bb
+        if r > 9.0:
+            t = 3.0 / np.sqrt(r)
+            if not known[k]:
+                m[k] = t * a * d[k]
+            if not known[k + 1]:
+                m[k + 1] = t * bb * d[k]
+    s = min(max(strength, 0.0), 1.0)
+    m = np.where(known, cur, (1 - s) * cur + s * m)
+    hp = np.r_[h[0], h]; hn = np.r_[h, h[-1]]           # gap before / after each key
+    for i in np.nonzero(movable)[0]:
+        p = kp[i]
+        p.handle_left_type = p.handle_right_type = "FREE"
+        p.handle_left = (x[i] - hp[i] / 3.0, y[i] - m[i] * hp[i] / 3.0)
+        p.handle_right = (x[i] + hn[i] / 3.0, y[i] + m[i] * hn[i] / 3.0)
+        p.handle_left_type = p.handle_right_type = "ALIGNED"
+        if i < n - 1:
+            p.interpolation = "BEZIER"
+    fc.update()
+    return int(movable.sum())
