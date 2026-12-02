@@ -2,6 +2,8 @@
 
 import math
 
+import blf
+
 import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
@@ -264,6 +266,92 @@ def _draw():
 
 
 # ---------------------------------------------------------------------------
+# Tags on the curves marked as Sync Curves
+# ---------------------------------------------------------------------------
+
+_badge_handle = None
+
+
+def _draw_badges():
+    ctx = bpy.context
+    space = ctx.space_data
+    region = ctx.region
+    if space is None or space.type != "GRAPH_EDITOR" or space.mode != "FCURVES":
+        return
+    try:
+        st = _settings()
+    except Exception:
+        return
+    scene = ctx.scene
+    if not st.show_tags or not len(scene.nkcs_curves):
+        return
+    from .marks import marked_fcurves
+    marked = marked_fcurves(scene)
+    fcs = getattr(ctx, "visible_fcurves", None)
+    if not marked or not fcs:
+        return
+    v2d = region.view2d
+    x0, y0 = v2d.region_to_view(0, 0)
+    x1, y1 = v2d.region_to_view(region.width, region.height)
+    if x1 <= x0 or y1 == y0:
+        return
+    sx = region.width / (x1 - x0)
+    sy = region.height / (y1 - y0)
+    deg = scene.unit_settings.system_rotation == "DEGREES"
+    normalize = space.use_normalization
+    scale = ctx.preferences.system.ui_scale
+    font = 0
+    blf.size(font, 10.0 * scale)
+    pad, gap = 4.0 * scale, 2.0 * scale
+    tw, th = blf.dimensions(font, "SYNC")
+    h = th + 2 * pad
+    w = tw + 2 * pad
+    fx = x0 + (w + 14.0 * scale) / sx
+    items = []
+    for fc in fcs:
+        m = marked.get(fc.as_pointer())
+        if m is None:
+            continue
+        try:
+            v = fc.evaluate(fx)
+            if normalize:
+                nf, noff = _normalization(fc, scene)
+                v = (v + noff) * nf
+            elif deg and m.id is not None and prop_info(m.id, fc.data_path)[3]:
+                v = math.degrees(v)
+        except Exception:
+            continue
+        py = (v - y0) * sy
+        py = min(max(py, h * 0.5 + 4), region.height - h * 0.5 - 4)
+        items.append([py, tuple(m.color), fc.select])
+    if not items:
+        return
+    items.sort(key=lambda it: it[0])
+    for i in range(1, len(items)):  # keep tags from overlapping
+        items[i][0] = max(items[i][0], items[i - 1][0] + h + gap)
+    x = 6.0 * scale
+    tris, cols = [], []
+    for py, col, sel in items:
+        a, b = py - h * 0.5, py + h * 0.5
+        tris += [(x, a), (x + w, a), (x + w, b), (x, a), (x + w, b), (x, b)]
+        cols += [(*col, 1.0 if sel else 0.75)] * 6
+        # a short leader towards the curve
+        tris += [(x + w, py - scale), (x + w + 10 * scale, py - scale), (x + w + 10 * scale, py + scale),
+                 (x + w, py - scale), (x + w + 10 * scale, py + scale), (x + w, py + scale)]
+        cols += [(*col, 0.9)] * 6
+    shader = gpu.shader.from_builtin("FLAT_COLOR")
+    gpu.state.blend_set("ALPHA")
+    batch_for_shader(shader, "TRIS", {"pos": tris, "color": cols}).draw(shader)
+    gpu.state.blend_set("NONE")
+    for py, col, sel in items:
+        lum = 0.3 * col[0] + 0.59 * col[1] + 0.11 * col[2]
+        c = 0.08 if lum > 0.45 else 0.95
+        blf.color(font, c, c, c, 1.0)
+        blf.position(font, x + pad, py - th * 0.5, 0)
+        blf.draw(font, "SYNC")
+
+
+# ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
 
@@ -297,6 +385,9 @@ class NKCS_GraphSettings(bpy.types.PropertyGroup):
         default=(1.0, 1.0, 1.0, 0.85), update=_redraw)
     width: bpy.props.FloatProperty(
         name="Line Width", default=2.5, min=1.0, max=8.0, update=_redraw)
+    show_tags: bpy.props.BoolProperty(
+        name="Sync Tags", default=True, update=_redraw,
+        description="Show a SYNC tag on the curves marked as Sync Curves in this scene")
     substeps: bpy.props.IntProperty(
         name="Subframe Samples", default=2, min=1, max=8, update=_redraw,
         description="Samples per frame when zoomed in (smoother curves)")
@@ -353,6 +444,10 @@ class NKCS_PT_graph_sync(bpy.types.Panel):
         row = lay.row(align=True)
         row.operator("nkcs.mark_curves", text="Mark Selected", icon="ADD")
         row.operator("nkcs.unmark_curves", text="Unmark", icon="REMOVE")
+        row = lay.row(align=True)
+        row.operator("nkcs.select_curves", text="Select Marked", icon="RESTRICT_SELECT_OFF")
+        row.prop(context.window_manager.nkcs_graph, "show_tags", text="Tags", toggle=True,
+                 icon="BOOKMARKS")
         draw_curve_list(lay, context.scene)
 
 
@@ -365,6 +460,8 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.WindowManager.nkcs_graph = bpy.props.PointerProperty(type=NKCS_GraphSettings)
     _handle = bpy.types.SpaceGraphEditor.draw_handler_add(_draw, (), "WINDOW", "POST_PIXEL")
+    global _badge_handle
+    _badge_handle = bpy.types.SpaceGraphEditor.draw_handler_add(_draw_badges, (), "WINDOW", "POST_PIXEL")
 
 
 def unregister():
@@ -372,6 +469,10 @@ def unregister():
     if _handle is not None:
         bpy.types.SpaceGraphEditor.draw_handler_remove(_handle, "WINDOW")
         _handle = None
+    global _badge_handle
+    if _badge_handle is not None:
+        bpy.types.SpaceGraphEditor.draw_handler_remove(_badge_handle, "WINDOW")
+        _badge_handle = None
     del bpy.types.WindowManager.nkcs_graph
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_curve_sync"
-version = "1.0.0"
+version = "1.1.0"
 name = "Nakan Curve Sync"
 tagline = "See final NLA curves in the Graph Editor and scene curves on VSE strips"
 maintainer = "Nakan"

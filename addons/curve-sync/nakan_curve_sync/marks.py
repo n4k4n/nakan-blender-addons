@@ -207,6 +207,118 @@ class NKCS_OT_remove(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def marked_fcurves(scene, only_index=-1):
+    """{fcurve pointer: mark} for the F-Curves (active action and NLA strips)
+    that drive the scene's Sync Curves."""
+    out = {}
+    for i, m in enumerate(scene.nkcs_curves):
+        if only_index >= 0 and i != only_index:
+            continue
+        idb = m.id
+        ad = getattr(idb, "animation_data", None) if idb is not None else None
+        if ad is None:
+            continue
+        actions = []
+        if ad.action is not None:
+            actions.append((ad.action, ad.action_slot))
+
+        def strips(seq):
+            for st in seq:
+                if st.type == "META":
+                    yield from strips(st.strips)
+                elif st.action is not None:
+                    yield st
+        for t in ad.nla_tracks:
+            for st in strips(t.strips):
+                actions.append((st.action, st.action_slot))
+        for act, slot in actions:
+            for fc in action_fcurves(act, slot):
+                if fc.data_path == m.data_path and fc.array_index == m.array_index:
+                    out[fc.as_pointer()] = m
+    return out
+
+
+def editor_fcurves(context):
+    fcs = getattr(context, "visible_fcurves", None)
+    if fcs is None:
+        fcs = getattr(context, "editable_fcurves", None)
+    return [fc for fc in (fcs or []) if isinstance(fc.id_data, bpy.types.Action)]
+
+
+class NKCS_OT_toggle(bpy.types.Operator):
+    bl_idname = "nkcs.toggle_curves"
+    bl_label = "Toggle Sync Curves"
+    bl_description = ("Mark the selected channels as Sync Curves, or unmark them "
+                      "if they are all marked already")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(selected_fcurves(context))
+
+    def execute(self, context):
+        scene = context.scene
+        pairs = [(idb, fc) for fc in selected_fcurves(context) for idb in fcurve_owners(fc)]
+        if pairs and all(find_mark(scene, i, f.data_path, f.array_index) >= 0 for i, f in pairs):
+            return bpy.ops.nkcs.unmark_curves()
+        return bpy.ops.nkcs.mark_curves()
+
+
+class NKCS_OT_select(bpy.types.Operator):
+    bl_idname = "nkcs.select_curves"
+    bl_label = "Select Sync Curves"
+    bl_description = ("Select the channels marked as Sync Curves in this scene "
+                      "(Shift: add to the selection)")
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: bpy.props.IntProperty(default=-1, options={"SKIP_SAVE"})
+    extend: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.type in {"GRAPH_EDITOR", "DOPESHEET_EDITOR"}
+
+    def invoke(self, context, event):
+        self.extend = self.extend or event.shift
+        return self.execute(context)
+
+    def execute(self, context):
+        marked = marked_fcurves(context.scene, self.index)
+        found = 0
+        for fc in editor_fcurves(context):
+            hit = fc.as_pointer() in marked
+            if hit:
+                fc.select = True
+                found += 1
+            elif not self.extend:
+                fc.select = False
+        if not found:
+            self.report({"INFO"}, "No Sync Curve channels are visible in this editor")
+        redraw_all()
+        return {"FINISHED"}
+
+
+class NKCS_OT_clear(bpy.types.Operator):
+    bl_idname = "nkcs.clear_curves"
+    bl_label = "Remove All Sync Curves"
+    bl_description = "Unmark every Sync Curve of this scene"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    scene_name: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        scene = bpy.data.scenes.get(self.scene_name) or context.scene
+        n = len(scene.nkcs_curves)
+        scene.nkcs_curves.clear()
+        scene.nkcs_curves_index = -1
+        self.report({"INFO"}, f"{n} sync curve(s) removed from '{scene.name}'")
+        redraw_all()
+        return {"FINISHED"}
+
+
 class NKCS_UL_curves(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row(align=True)
@@ -216,23 +328,33 @@ class NKCS_UL_curves(bpy.types.UIList):
         sub.scale_x = 0.3
         sub.prop(item, "color", text="")
         row.label(text=curve_label(item), icon="NONE" if item.id else "ERROR")
+        area = context.area
+        if area is not None and area.type in {"GRAPH_EDITOR", "DOPESHEET_EDITOR"} \
+                and data == context.scene:
+            op = row.operator("nkcs.select_curves", text="", icon="RESTRICT_SELECT_OFF",
+                              emboss=False)
+            op.index = index
         op = row.operator("nkcs.remove_curve", text="", icon="X", emboss=False)
         op.scene_name = data.name
         op.index = index
 
 
-def draw_curve_list(layout, scene):
+def draw_curve_list(layout, scene, clear_text="Remove All"):
     layout.template_list("NKCS_UL_curves", "", scene, "nkcs_curves",
                          scene, "nkcs_curves_index", rows=3)
+    if len(scene.nkcs_curves):
+        op = layout.operator("nkcs.clear_curves", text=clear_text, icon="TRASH")
+        op.scene_name = scene.name
 
 
 def _channel_menu(self, context):
     self.layout.separator()
-    self.layout.operator("nkcs.mark_curves", icon="IPO_EASE_IN_OUT")
-    self.layout.operator("nkcs.unmark_curves")
+    self.layout.operator("nkcs.toggle_curves", icon="IPO_EASE_IN_OUT")
+    self.layout.operator("nkcs.select_curves", icon="RESTRICT_SELECT_OFF")
 
 
-classes = (NKCS_Curve, NKCS_OT_mark, NKCS_OT_unmark, NKCS_OT_remove, NKCS_UL_curves)
+classes = (NKCS_Curve, NKCS_OT_mark, NKCS_OT_unmark, NKCS_OT_remove, NKCS_OT_toggle,
+           NKCS_OT_select, NKCS_OT_clear, NKCS_UL_curves)
 _menus = ("GRAPH_MT_channel_context_menu", "DOPESHEET_MT_channel_context_menu",
           "GRAPH_MT_channel", "DOPESHEET_MT_channel")
 

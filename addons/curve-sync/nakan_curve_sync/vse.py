@@ -423,7 +423,7 @@ class NKCS_PT_vse(bpy.types.Panel):
                      icon="IPO_EASE_IN_OUT")
             box.label(text=f"Curves marked in '{s.scene.name}':", icon="SCENE_DATA")
             if len(s.scene.nkcs_curves):
-                draw_curve_list(box, s.scene)
+                draw_curve_list(box, s.scene, "Desync All Curves")
             else:
                 col = box.column(align=True)
                 col.label(text="None yet. In that scene, select channels")
