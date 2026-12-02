@@ -207,10 +207,11 @@ class NKCS_OT_remove(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def marked_fcurves(scene, only_index=-1):
-    """{fcurve pointer: mark} for the F-Curves (active action and NLA strips)
+def marked_pairs(scene, only_index=-1):
+    """[(fcurve, mark)] for the F-Curves (active action and NLA strips)
     that drive the scene's Sync Curves."""
-    out = {}
+    out = []
+    seen = set()
     for i, m in enumerate(scene.nkcs_curves):
         if only_index >= 0 and i != only_index:
             continue
@@ -233,9 +234,16 @@ def marked_fcurves(scene, only_index=-1):
                 actions.append((st.action, st.action_slot))
         for act, slot in actions:
             for fc in action_fcurves(act, slot):
-                if fc.data_path == m.data_path and fc.array_index == m.array_index:
-                    out[fc.as_pointer()] = m
+                if fc.data_path == m.data_path and fc.array_index == m.array_index \
+                        and fc.as_pointer() not in seen:
+                    seen.add(fc.as_pointer())
+                    out.append((fc, m))
     return out
+
+
+def marked_fcurves(scene, only_index=-1):
+    """{fcurve pointer: mark}"""
+    return {fc.as_pointer(): m for fc, m in marked_pairs(scene, only_index)}
 
 
 def editor_fcurves(context):
@@ -283,17 +291,32 @@ class NKCS_OT_select(bpy.types.Operator):
         return self.execute(context)
 
     def execute(self, context):
-        marked = marked_fcurves(context.scene, self.index)
-        found = 0
-        for fc in editor_fcurves(context):
-            hit = fc.as_pointer() in marked
-            if hit:
-                fc.select = True
-                found += 1
-            elif not self.extend:
+        scene = context.scene
+        if not self.extend:
+            for fc in editor_fcurves(context):
                 fc.select = False
-        if not found:
-            self.report({"INFO"}, "No Sync Curve channels are visible in this editor")
+        # select the objects that own the curves, so their channels show up
+        # when the editor only shows selected objects
+        owners = set()
+        for i, m in enumerate(scene.nkcs_curves):
+            if (self.index < 0 or i == self.index) and m.id is not None:
+                owners.add(m.id.as_pointer())
+        vl = context.view_layer
+        for ob in vl.objects:
+            data = getattr(ob, "data", None)
+            keys = getattr(data, "shape_keys", None) if data is not None else None
+            if ob.as_pointer() in owners or \
+                    (data is not None and data.as_pointer() in owners) or \
+                    (keys is not None and keys.as_pointer() in owners):
+                try:
+                    ob.select_set(True)
+                except RuntimeError:
+                    pass
+        pairs = marked_pairs(scene, self.index)
+        for fc, _m in pairs:
+            fc.select = True
+        if not pairs:
+            self.report({"INFO"}, "No animated channels found for these Sync Curves")
         redraw_all()
         return {"FINISHED"}
 
