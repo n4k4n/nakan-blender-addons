@@ -1,6 +1,8 @@
 """Video Sequencer overlay: draw a scene's Sync Curves over its scene strips."""
 
+import ctypes
 import math
+import struct
 
 import bpy
 import gpu
@@ -26,48 +28,137 @@ def strip_range(s):
     return float(s.frame_final_start), float(s.frame_final_end)
 
 
+def _plausible(tl, fac):
+    if any(not math.isfinite(v) or v < -1e-4 or v > 1.0 + 1e-4 for v in fac):
+        return False
+    if abs(fac[0]) > 1e-4 or abs(fac[-1] - 1.0) > 1e-4:
+        return False
+    if any(b < a - 1e-6 for a, b in zip(fac, fac[1:])):
+        return False
+    return all(b >= a for a, b in zip(tl, tl[1:]))
+
+
+def _key_factors(keys):
+    """Where each retiming key sits in the content, from 0 to 1.
+
+    Blender's Python API only exposes each key's timeline frame. In memory a
+    key starts with a double (its offset on the timeline), an int (flags) and
+    a float with its position in the content as a fraction of the content
+    length. That float is read directly, and only used if it looks right.
+    """
+    try:
+        return [struct.unpack("<f", ctypes.string_at(k.as_pointer() + 12, 4))[0] for k in keys]
+    except Exception:
+        return None
+
+
+def source_length(s):
+    """Length of the strip's content before retiming (in its own frames)."""
+    if s.type == "SCENE":
+        sub = s.scene
+        offs = float(getattr(s, "animation_offset_start", 0.0))
+        offe = float(getattr(s, "animation_offset_end", 0.0))
+        return float(sub.frame_end - sub.frame_start + 1) - offs - offe
+    if s.type == "IMAGE":
+        return float(len(s.elements)) - float(s.animation_offset_start) - float(s.animation_offset_end)
+    if s.type == "META":
+        kids = list(_children(s))
+        if kids:
+            rng = [strip_range(c) for c in kids]
+            return max(r for _l, r in rng) - min(l for l, _r in rng)
+    return float(s.content_duration) if _has(s, "content_duration") else float(s.frame_duration)
+
+
+def retime_points(s):
+    """((timeline frames), (content frames)) of the strip's retiming keys,
+    or None when the strip has no retiming or it can't be read."""
+    keys = getattr(s, "retiming_keys", None)
+    if keys is None or len(keys) < 2:
+        return None
+    tl = [float(k.timeline_frame) for k in keys]
+    fac = _key_factors(keys)
+    if fac is None or not _plausible(tl, fac):
+        return None
+    n = source_length(s)
+    return tuple(tl), tuple(f * n for f in fac)
+
+
+def retime_unreadable(s):
+    keys = getattr(s, "retiming_keys", None)
+    return keys is not None and len(keys) > 2 and retime_points(s) is None
+
+
+def time_map(s):
+    """(content_start, retiming points or None): timeline -> content frame."""
+    cstart = float(s.content_start) if _has(s, "content_start") else float(s.frame_start)
+    return cstart, retime_points(s)
+
+
+def content_index(t, tm):
+    cstart, pts = tm
+    if pts is None:
+        return np.asarray(t, dtype=np.float64) - cstart
+    return np.interp(t, pts[0], pts[1])
+
+
+def content_to_timeline(i, tm):
+    cstart, pts = tm
+    if pts is None:
+        return np.asarray(i, dtype=np.float64) + cstart
+    return np.interp(i, pts[1], pts[0])
+
+
 def strip_mapping(s):
-    """(content_start, content_len, scene_start, offset, reversed, speed)"""
+    """(time map, source length, scene start, offset, reversed, speed)"""
     if _has(s, "content_start"):
-        cstart = float(s.content_start)
         clen = float(s.content_duration)
         offs = float(s.animation_offset_start)
         offe = float(s.animation_offset_end)
     else:
-        cstart = float(s.frame_start)
         clen = float(s.frame_duration)
         offs = float(getattr(s, "animation_offset_start", 0.0))
         offe = float(getattr(s, "animation_offset_end", 0.0))
     sub = s.scene
-    src_len = float(sub.frame_end - sub.frame_start + 1) - offs - offe
-    # uniform speed change (retiming or a different frame rate)
-    speed = src_len / clen if clen > 0 and src_len > 0 else 1.0
-    if abs(speed - 1.0) < 1e-6:
-        speed = 1.0
+    src_len = source_length(s)
+    tm = time_map(s)
+    speed = 1.0
+    if tm[1] is None and clen > 0 and src_len > 0:
+        # uniform speed change (a different frame rate, or retiming we can't read)
+        speed = src_len / clen
+        if abs(speed - 1.0) < 1e-6:
+            speed = 1.0
     rev = bool(getattr(s, "use_reverse_frames", False))
-    return cstart, clen, float(sub.frame_start), offs, rev, speed
+    return tm, src_len, float(sub.frame_start), offs, rev, speed
 
 
 def to_scene_time(t, mapping):
-    cstart, clen, sstart, offs, rev, speed = mapping
-    local = (t - cstart) * speed
+    tm, src_len, sstart, offs, rev, speed = mapping
+    local = content_index(t, tm) * speed
     if rev:
-        local = (clen * speed - 1.0) - local
+        local = (src_len - 1.0) - local
     return sstart + offs + local
 
 
 def to_timeline(sf, mapping):
-    cstart, clen, sstart, offs, rev, speed = mapping
-    local = sf - sstart - offs
+    tm, src_len, sstart, offs, rev, speed = mapping
+    local = np.asarray(sf, dtype=np.float64) - sstart - offs
     if rev:
-        local = (clen * speed - 1.0) - local
-    return cstart + local / speed
+        local = (src_len - 1.0) - local
+    return content_to_timeline(local / speed, tm)
+
+
+def meta_inner(t, tm):
+    """Timeline frame outside a meta strip -> frame inside it (its retiming)."""
+    return tm[0] + content_index(t, tm)
+
+
+def meta_outer(x, tm):
+    return content_to_timeline(np.asarray(x, dtype=np.float64) - tm[0], tm)
 
 
 def strip_warnings(s, parent_scene=None):
-    keys = getattr(s, "retiming_keys", None)
-    if keys is not None and len(keys) > 2:
-        return ["Speed changes inside the strip are not followed;",
+    if retime_unreadable(s):
+        return ["Couldn't read this strip's retiming;",
                 "curves use the average speed"]
     return []
 
@@ -145,27 +236,42 @@ def _strips_shown(ed):
     return getattr(ed, "strips", None) or getattr(ed, "sequences", [])
 
 
+def _chain_outer(x, chain):
+    for tm in reversed(chain):
+        x = meta_outer(x, tm)
+    return x
+
+
+def _chain_inner(t, chain):
+    for tm in chain:
+        t = meta_inner(t, tm)
+    return t
+
+
 def drawable_strips(ed):
-    """[(scene strip, channel to draw on, visible start, visible end)].
+    """[(scene strip, channel to draw on, visible start, visible end, meta chain)].
 
     Scene strips inside a (closed) meta strip are drawn on the meta, clipped
-    to the meta's visible range.
+    to the meta's visible range and following the meta's retiming.
     """
     out = []
 
-    def walk(strips, ch, lo, hi, depth):
+    def walk(strips, ch, lo, hi, chain, depth):
         for s in strips:
             L, R = strip_range(s)
+            if chain:
+                L, R = float(_chain_outer(L, chain)), float(_chain_outer(R, chain))
             L, R = max(L, lo), min(R, hi)
             if R <= L:
                 continue
             if s.type == "SCENE":
                 if getattr(s, "nkcs_show_curves", False) and s.scene is not None and not s.mute:
-                    out.append((s, s.channel if ch is None else ch, L, R))
+                    out.append((s, s.channel if ch is None else ch, L, R, chain))
             elif s.type == "META" and depth < 8:
-                walk(_children(s), s.channel if ch is None else ch, L, R, depth + 1)
+                walk(_children(s), s.channel if ch is None else ch, L, R,
+                     chain + (time_map(s),), depth + 1)
 
-    walk(_strips_shown(ed), None, -math.inf, math.inf, 0)
+    walk(_strips_shown(ed), None, -math.inf, math.inf, (), 0)
     return out
 
 
@@ -177,7 +283,7 @@ def scene_strips_in(s, depth=0):
     return []
 
 
-def _sample_strip(s, marks, step, L=None, R=None):
+def _sample_strip(s, marks, step, L=None, R=None, chain=()):
     """{mark index: (timeline xs, values, key xs)} for one scene strip, cached."""
     if L is None:
         L, R = strip_range(s)
@@ -185,7 +291,7 @@ def _sample_strip(s, marks, step, L=None, R=None):
     ts = np.arange(L, R + 1e-6, step, dtype=np.float64)
     if len(ts) < 2:
         ts = np.array([L, R])
-    sf = np.array([to_scene_time(t, mapping) for t in ts.tolist()])
+    sf = np.asarray(to_scene_time(_chain_inner(ts, chain), mapping), dtype=np.float64)
     by_id = {}
     for i, m in enumerate(marks):
         by_id.setdefault(m.id.as_pointer(), (m.id, []))[1].append((i, m))
@@ -196,7 +302,7 @@ def _sample_strip(s, marks, step, L=None, R=None):
             sig, hashes = _signature(idb, set(paths))
         except Exception:
             continue
-        key = (s.as_pointer(), idb.as_pointer(), tuple(paths), L, R, mapping, step)
+        key = (s.as_pointer(), idb.as_pointer(), tuple(paths), L, R, mapping, chain, step)
         hit = _cache.get(key)
         if hit is None or hit[0] != sig:
             try:
@@ -210,7 +316,8 @@ def _sample_strip(s, marks, step, L=None, R=None):
                     kt = key_times(idb, m.data_path, m.array_index)
                 except Exception:
                     kt = []
-                keys[(m.data_path, m.array_index)] = [to_timeline(k, mapping) for k in kt]
+                keys[(m.data_path, m.array_index)] = (
+                    np.atleast_1d(_chain_outer(to_timeline(kt, mapping), chain)).tolist() if kt else [])
             if len(_cache) > 512:
                 _cache.clear()
             hit = (sig, vals, keys)
@@ -256,7 +363,7 @@ def _draw():
     step = 2.0 ** math.floor(math.log2(step))
 
     lines_pos, lines_col, tri_pos, tri_col = [], [], [], []
-    for s, ch, L, R in drawable_strips(ed):
+    for s, ch, L, R, chain in drawable_strips(ed):
         sub = s.scene
         if R < x0 or L > x1 or ch + 1 < y0 or ch > y1:
             continue
@@ -264,7 +371,7 @@ def _draw():
                  if m.show and m.id is not None and getattr(m.id, "animation_data", None)]
         if not marks:
             continue
-        samples = _sample_strip(s, marks, step, L, R)
+        samples = _sample_strip(s, marks, step, L, R, chain)
         pad = (STRIP_TOP - STRIP_BOTTOM) * (1.0 - st.height) * 0.5
         yb = ch + STRIP_BOTTOM + pad
         yt = ch + STRIP_TOP - pad
