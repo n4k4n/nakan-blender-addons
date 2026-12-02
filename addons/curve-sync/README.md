@@ -8,7 +8,7 @@ When I edit in After Effects I'm used to lining things up by looking at the moti
 
 - **Final Curve (Graph Editor)**: draws the final value of each visible channel, with every NLA layer combined (blend modes, influence, repeat, transitions, tweak mode), over the curves you are editing. Line up the easing of one layer with the motion of the others without markers.
 - **Sync Curves (Video Sequencer)**: mark any channels of a scene, like a camera move or a character jump, and see them drawn over that scene's strips in the Sequencer.
-  - The curves follow the strip: moving, trimming, offset, reverse and speed changes.
+  - The curves follow the strip: moving, trimming, offset, reverse and speed changes, including retiming keys on the scene strip or on a meta strip around it.
   - A dot on each keyframe, so you can snap cuts and sounds to the exact frame.
   - It shows the final value, so NLA layers are included.
   - Works for scene strips inside meta strips too.
@@ -42,7 +42,7 @@ To unmark curves, you don't need to hunt for the channels:
 - **Desync All Curves** in the Sequencer (or **Remove All** in the Graph Editor) unmarks every curve of that scene.
 - The **Tags** button in the Graph Editor sidebar hides the SYNC tags.
 
-Speed changes inside a strip (more than one retiming segment) aren't followed yet: the curves use the average speed, and the panel warns you.
+Retiming keys are followed segment by segment, on scene strips and on meta strips. Smooth speed transitions are approximated. Blender doesn't give add-ons direct access to the retiming of meta strips, so Curve Sync reads it from Blender's memory, checking first that it is reading the right place. If it can't confirm that (on a Blender version it doesn't know yet), the curves use the average speed of the strip.
 
 If you used the older NLA Final Curve add-on, turn it off: Curve Sync replaces it.
 
