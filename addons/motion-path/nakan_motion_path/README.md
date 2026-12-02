@@ -34,7 +34,8 @@ Paths made with versions before 2.0 (radius easing and Ctrl+T) are turned into P
 7. Add points with Subdivide or Extrude, or delete them: the rest keeps its timing. You can also go to any frame and move the object or bone: a point is made there and Progress gets a key on that frame.
 8. To make it turn with the path, tick **Rotate Along Path**. Set **Forward** (the axis that points where it goes) and **Up**. Keep animating its rotation as usual: it goes on top of the turn.
 9. In **Timing**, **Frame Start / End** stretch the whole timing, **Even Speed** gives constant speed from the first to the last key, and **Match Pose Timing** puts a key on each original pose. **Restore Keys** puts your original keys back.
-10. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. The curve stays as a reference; **Link to Target** makes it drive the animation again.
+10. When the movement is done, open **Bake**, set **Tolerance** (how far the keys may drift from the path) and **Merge Frames** (X, Y and Z keys closer than this share a frame), and press **Bake Animation**. The curve stays as a reference; **Link to Target** makes it drive the animation again. With **Rotate Along Path** on, the rotation is baked too.
+11. For a trail (light streak, smoke, a line drawing itself), open **Trail (Geometry Nodes)** and press **Make Trail**, before or after baking. It is a copy: later changes to Progress don't reach it, so make it once the timing is final.
 
 ### Starting from a curve you drew
 
