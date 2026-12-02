@@ -2,7 +2,7 @@ bl_info = {
     "name": "Nakan Navigator",
     "description": "Menus at the mouse that organize loose lists into groups: scenes and view layers "
                    "everywhere, actions in the Dope Sheet, Graph Editor and NLA",
-    "version": (2, 1, 0),
+    "version": (2, 1, 1),
     "blender": (4, 0, 0),
     "category": "Interface",
 }
@@ -1370,6 +1370,11 @@ class NKNAV_OT_action_pick(Operator):
             strip = track.strips.new(act.name, frame, act)
         ad.nla_tracks.active = track
         assign_slot(strip, act, ob)
+        if ad.action == act:
+            # Like Push Down: the action now lives in its strip. As the active
+            # action it would play on top of the whole NLA and hide the strip.
+            ad.action = None
+            self.report({'INFO'}, f"\"{act.name}\" moved from the active action to the NLA")
         for o in context.view_layer.objects:
             a = o.animation_data
             if a is not None:
