@@ -1,0 +1,51 @@
+# Nakan Navigator
+
+Organize Blender's long, loose lists into groups and reach them from a menu that opens right under your mouse: scenes and view layers everywhere, and actions in the Dope Sheet, Graph Editor and NLA.
+
+It started as Scene Switcher. Some of my files end up with lots of scenes, so I wanted them in groups and the scene switch right where my mouse is, instead of going up to the top bar every time. Then the action list got just as messy, with every action of every object mixed together, so the same menu learned to organize actions too. Whenever I find another list like that, it goes here.
+
+## Features
+
+- **Shortcut everywhere**: Ctrl+Alt+Shift+S by default (changeable in the add-on preferences), working in every editor and every mode.
+- **Scenes in groups**: click a scene to switch to it. Organize scenes into groups that open as submenus, with groups inside groups as deep as you need. Groups are saved in the .blend.
+- **Clone scenes**: Shift, Ctrl or Cmd + click a scene to make a copy, choosing its name, its group and the type of copy (full, linked or settings only).
+- **View layers**: a scene with more than one view layer opens a submenu, so you can jump straight to the layer you want or add a new one. Shift, Ctrl or Cmd + click a view layer to rename, duplicate or delete it.
+- **Video Sequencer**: Shift+A > Scene uses the same groups, and a scene with view layers lets you pick which one the strip will use.
+- **Actions menu**: in the Dope Sheet, Graph Editor and NLA the shortcut opens Actions instead, with a red hint at the top so you know which menu you are in. It follows your scene groups: scene, then each animated object, then its actions.
+- **Open an action for editing**: in the Dope Sheet or Graph Editor, clicking an action selects its object (switching scene if needed) and opens it. If the action is already in the NLA, it enters tweak mode on its strip, so it does not cover the rest of the NLA.
+- **Add actions to the NLA**: in the NLA, clicking an action adds it as a strip to the active object's active track, stuck to the mouse until you click, like Blender's own Add menus.
+- **New action**: start a new, empty action from the object's submenu. The one you were working on gets a fake user, so it is kept and stays listed under the object.
+- **Action groups**: each object can have its own groups of actions. Shift, Ctrl or Cmd + click an action to clone it, rename it, or move it in or out of a group.
+- **Optional submenu mode**: each scene opens its own submenu with Open and group options.
+- Scenes whose name starts with a dot are treated as internal and hidden from the menu.
+
+## How to use
+
+### Scenes
+
+1. Press **Ctrl+Alt+Shift+S** in any editor. The menu opens under your mouse.
+2. Click a scene to switch to it. The current one has a check mark.
+3. Create a group from the menu and give it a name. Groups show up as submenus. Inside a group, use **New group here** to create a subgroup, or **New scene here** to add a scene.
+4. To move a scene into a group, Shift, Ctrl or Cmd + click it in the menu and pick the group. Subgroups are listed with their full path, like Shots / Intro.
+5. Rename or delete groups from inside the group. Deleting a group moves its scenes and subgroups up one level, no scene is deleted.
+6. To clone a scene, Shift, Ctrl or Cmd + click it and pick **Clone**. Type a name, choose the group and the type of copy: Full Copy (everything independent), Linked Copy (new objects sharing the same meshes and materials) or Copy Settings (only the scene settings, no objects). Blender switches to the copy right away. For a scene with view layers, **Clone scene** is in its submenu.
+7. If a scene has more than one view layer, hover it to see its layers and click one to open the scene on that layer. Shift, Ctrl or Cmd + click a view layer to rename, duplicate or delete it. To add a view layer, use **New View Layer** in the same submenu, or Shift + click a scene that has only one.
+8. In the Video Sequencer, press **Shift+A > Scene**. Scenes are shown with your groups, and a scene with view layers opens a submenu to pick the layer for the strip.
+
+### Actions
+
+1. With the mouse over the **Dope Sheet** or the **Graph Editor**, press **Ctrl+Alt+Shift+S**. The Actions menu opens: your scene groups, then the scene, then each animated object with its number of actions.
+2. Hover an object to see its actions and click one to open it for editing. The object is selected, and the Dope Sheet switches to the Action Editor. If the action is used by an NLA strip, the add-on enters tweak mode on that strip; press Tab in the NLA to leave it when you are done. Otherwise it becomes the object's active action.
+3. The icon next to each action shows where it is: a check mark for the one being edited, the NLA icon for actions used by strips, and the action icon for the rest.
+4. To start a new action, use **New action...** in the object's submenu, or **New action here...** inside one of its groups. The current action gets a fake user and the new, empty one is ready to key.
+5. To add an action to the NLA, select the object that gets the strip and click one of its tracks to make it active. Then, with the mouse over the **NLA**, press the shortcut and click the action. The strip is added at the current frame and follows the mouse until you click. If there is no room there, or no active track, a new track is created above.
+6. Shift, Ctrl or Cmd + click an action to **Clone** it, **Rename** it, or move it to a group, a **New group**, or out of its group. Groups only exist inside their object. Rename or delete a group from inside it; deleting a group never deletes its actions.
+7. Actions that no object uses are listed in **Actions without object**, at the end of the menu.
+
+### Preferences
+
+To use another shortcut, the mode where each scene opens its own submenu, or to turn off the Video Sequencer menu or the Actions menu, go to **Edit > Preferences > Add-ons > Nakan Navigator**.
+
+Coming from Scene Switcher: disable Scene Switcher Menu before enabling Nakan Navigator, since both use the same shortcut. Your scene groups are kept.
+
+Requires Blender 4.0 or newer (the Actions menu was tested on Blender 5.3). Install `nakan_navigator.py`.

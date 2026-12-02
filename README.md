@@ -18,7 +18,7 @@ Each add-on lives in its own folder under [`addons/`](addons), with a step-by-st
 | [Bone Tools](addons/bone-tools) | More from the Bone Collections panel: copy a collection with its bones, rename in sequence, sides | 4.1+ |
 | [Collect Files](addons/collect-files) | After Effects' Collect Files: gather everything a project uses into the .blend, and unpack it again | 4.2+ |
 | [Session Recorder](addons/session-recorder) | Procreate-style timelapse: records every Blender session in the background | 4.2+ |
-| [Scene Switcher](addons/scene-switcher) | Group your scenes (groups inside groups) and switch between scenes and view layers from a menu under the mouse | 4.0+ |
+| [Navigator](addons/navigator) | Organize long lists into groups in a menu under the mouse: scenes and view layers everywhere, actions in the Dope Sheet, Graph Editor and NLA (ex-Scene Switcher) | 4.0+ |
 | [Add Geometry Nodes Object](addons/add-geometry-nodes-object) | Add > Geometry Nodes: an object ready for nodes in one step | 4.0+ |
 
 ## Install
