@@ -13,6 +13,7 @@ When I edit in After Effects I'm used to lining things up by looking at the moti
   - It shows the final value, so NLA layers are included.
   - Works for scene strips inside meta strips too.
 - Each curve keeps its channel color, and you can show, hide or recolor it.
+- **Easy to find and undo**: marked curves get a SYNC tag in the Graph Editor, **Select Sync Curves** finds their channels for you, and **Desync All Curves** clears a scene in one click.
 
 ## How to use
 
@@ -27,11 +28,19 @@ When I edit in After Effects I'm used to lining things up by looking at the moti
 
 1. Go to the scene with the animation (not the edit scene).
 2. In the Graph Editor (or the Dope Sheet), select the channels you want to see in the edit, like the camera's Z Location or a character's root bone.
-3. Right-click the channels and choose **Mark as Sync Curves**, or click **Mark Selected** in the sidebar, tab **Curve Sync**. They show up in the **Sync Curves** list of that scene.
+3. Right-click the channels and choose **Toggle Sync Curves**, or click **Mark Selected** in the sidebar, tab **Curve Sync**. They show up in the **Sync Curves** list of that scene, and get a **SYNC** tag next to the curve in the Graph Editor.
 4. Go to your edit scene and select the scene strip (or a meta strip that has it).
 5. In the Sequencer sidebar (**N**), tab **Curve Sync**, turn on **Show on '...'**. You can also right-click the strips and choose **Toggle Sync Curves**.
 6. The marked curves are drawn over the strip, each one stretched to the strip height, with a dot on each keyframe.
 7. In **Display** you can change the height of the curves, the dark backdrop behind them, line width and opacity, and turn the keyframe dots off.
+
+To unmark curves, you don't need to hunt for the channels:
+
+- Right-click any channels and choose **Toggle Sync Curves** again: if they are all marked, they get unmarked.
+- **Select Sync Curves** (right-click menu, or **Select Marked** in the sidebar) selects the marked channels, and their objects so they show up. In the list, the arrow icon selects just that one.
+- Click the **X** next to a curve in the list, in the Graph Editor or in the Sequencer.
+- **Desync All Curves** in the Sequencer (or **Remove All** in the Graph Editor) unmarks every curve of that scene.
+- The **Tags** button in the Graph Editor sidebar hides the SYNC tags.
 
 Speed changes inside a strip (more than one retiming segment) aren't followed yet: the curves use the average speed, and the panel warns you.
 
