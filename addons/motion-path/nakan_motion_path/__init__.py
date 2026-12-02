@@ -11,7 +11,7 @@ import numpy as np
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
 
-from . import anim, core, path, overlay, progress
+from . import anim, core, path, overlay, progress, trail
 
 
 def _resync(self, context):
@@ -494,6 +494,34 @@ class NKPATH_OT_bake(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _trail_path(context):
+    """The active path, or the path of the selected object/bone (driving or already baked)."""
+    c = _active_path(context)
+    if c is not None:
+        return c
+    ob, bone = anim.target_from_context(context)
+    return path_for(ob, bone) if ob is not None else None
+
+
+class NKPATH_OT_make_trail(bpy.types.Operator):
+    bl_idname = "nkpath.make_trail"
+    bl_label = "Make Trail"
+    bl_description = ("Copy the path as a new curve with a Geometry Nodes trim, keyed with the same Progress keys: "
+                      "the trail grows behind the object. Trail Length, Thickness and Taper are in its modifier")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        c = _trail_path(context)
+        return c is not None and c.nkpath.target is not None
+
+    def execute(self, context):
+        c = _trail_path(context)
+        new, msg = trail.make(c, context)
+        self.report({"INFO"}, f"{msg} Object: {new.name}")
+        return {"FINISHED"}
+
+
 class NKPATH_OT_select_target(bpy.types.Operator):
     bl_idname = "nkpath.select_target"
     bl_label = "Select Target"
@@ -683,6 +711,9 @@ class NKPATH_PT_main(bpy.types.Panel):
             if s.rough_action is not None:
                 layout.operator("nkpath.restore", text="Restore Keys", icon="LOOP_BACK")
             return
+        if c is not None:
+            box.label(text=c.name, icon="CURVE_BEZCURVE")
+            box.operator("nkpath.make_trail", icon="GEOMETRY_NODES")
         sc = context.scene
         if anim.has_parent(ob, bone):
             col = box.column(align=True)
@@ -803,6 +834,14 @@ class NKPATH_PT_bake(_PathSub, bpy.types.Panel):
         row.operator("nkpath.bake", icon="ACTION")
 
 
+class NKPATH_PT_trail(_PathSub, bpy.types.Panel):
+    bl_label = "Trail (Geometry Nodes)"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        self.layout.operator("nkpath.make_trail", icon="GEOMETRY_NODES")
+
+
 
 class NKPATH_PT_options(_PathSub, bpy.types.Panel):
     bl_label = "Options"
@@ -835,8 +874,8 @@ class NKPATH_PT_shortcuts(_PathSub, bpy.types.Panel):
 
 classes = (NKPATH_Settings, NKPATH_OT_create, NKPATH_OT_update, NKPATH_OT_even_speed, NKPATH_OT_match_timing,
            NKPATH_OT_select_path, NKPATH_OT_edit_path,
-           NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_select_target,
-           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_rotation, NKPATH_PT_bake, NKPATH_PT_options,
+           NKPATH_OT_convert, NKPATH_OT_restore, NKPATH_OT_relink, NKPATH_OT_smooth, NKPATH_OT_bake, NKPATH_OT_make_trail, NKPATH_OT_select_target,
+           NKPATH_PT_main, NKPATH_PT_shape, NKPATH_PT_timing, NKPATH_PT_rotation, NKPATH_PT_bake, NKPATH_PT_trail, NKPATH_PT_options,
            NKPATH_PT_shortcuts)
 
 
