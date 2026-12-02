@@ -69,14 +69,78 @@ def source_length(s):
     return float(s.content_duration) if _has(s, "content_duration") else float(s.frame_duration)
 
 
+# Where a strip keeps its retiming keys in memory: (offset of the keys
+# pointer in the strip, size of one key). Meta strips have retiming keys too,
+# but Blender's Python API doesn't expose them, so they are read from memory.
+_KNOWN_LAYOUT = {(5, 3): (384, 32)}
+_layout = None
+
+
+def _find_layout():
+    """Confirm the layout on a strip whose keys the API does expose."""
+    global _layout
+    if _layout is not None:
+        return _layout
+    for sc in bpy.data.scenes:
+        ed = sc.sequence_editor
+        if ed is None:
+            continue
+        for st in getattr(ed, "strips_all", None) or getattr(ed, "sequences_all", []):
+            ks = getattr(st, "retiming_keys", None)
+            if ks is None or len(ks) < 2:
+                continue
+            p0 = ks[0].as_pointer()
+            stride = ks[1].as_pointer() - p0
+            mem = ctypes.string_at(st.as_pointer(), 512)
+            for off in range(0, 512 - 16, 8):
+                if struct.unpack_from("<Q", mem, off)[0] == p0 and \
+                        struct.unpack_from("<i", mem, off + 8)[0] == len(ks):
+                    _layout = (off, stride)
+                    return _layout
+            return None  # keys exposed but not found: unknown layout
+    return _KNOWN_LAYOUT.get(tuple(bpy.app.version[:2]))
+
+
+def _raw_keys(s):
+    """[(timeline frame, content fraction)] read from memory, or None."""
+    layout = _find_layout()
+    if layout is None:
+        return None
+    off, stride = layout
+    try:
+        base = s.as_pointer()
+        ptr = struct.unpack("<Q", ctypes.string_at(base + off, 8))[0]
+        n = struct.unpack("<i", ctypes.string_at(base + off + 8, 4))[0]
+        if not ptr or n < 2 or n > 10000:
+            return None
+        cstart = float(s.content_start) if _has(s, "content_start") else float(s.frame_start)
+        out = []
+        for i in range(n):
+            raw = ctypes.string_at(ptr + i * stride, 16)
+            out.append((cstart + struct.unpack_from("<d", raw, 0)[0],
+                        struct.unpack_from("<f", raw, 12)[0]))
+        return out
+    except Exception:
+        return None
+
+
 def retime_points(s):
     """((timeline frames), (content frames)) of the strip's retiming keys,
     or None when the strip has no retiming or it can't be read."""
     keys = getattr(s, "retiming_keys", None)
-    if keys is None or len(keys) < 2:
+    if keys is not None:
+        if len(keys) < 2:
+            return None
+        tl = [float(k.timeline_frame) for k in keys]
+        fac = _key_factors(keys)
+    elif s.type == "META":
+        raw = _raw_keys(s)
+        if raw is None:
+            return None
+        tl = [t for t, _f in raw]
+        fac = [f for _t, f in raw]
+    else:
         return None
-    tl = [float(k.timeline_frame) for k in keys]
-    fac = _key_factors(keys)
     if fac is None or not _plausible(tl, fac):
         return None
     n = source_length(s)
