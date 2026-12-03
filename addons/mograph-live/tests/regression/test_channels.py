@@ -64,7 +64,7 @@ sc.frame_set(10)
 bpy.ops.nakan_mograph.falloff_add(shape="CASCADE")
 f = e.falloffs[-1]
 print("cascade defaults:", f.cascade_start, f.cascade_spacing, f.cascade_duration, f.contour)
-f.cascade_start = 10; f.cascade_spacing = 3; f.cascade_duration = 12; f.contour = "NONE"
+f.cascade_mode = "FRAMES"; f.cascade_start = 10; f.cascade_spacing = 3; f.cascade_duration = 12; f.contour = "NONE"
 tgt = r.channels[1][1]; rest = r.pipeline.clones.rest_pos
 for fr in (10, 16, 22, 40):
     sc.frame_set(fr)

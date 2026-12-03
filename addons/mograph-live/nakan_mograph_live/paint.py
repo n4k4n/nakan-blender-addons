@@ -127,6 +127,11 @@ def _draw_px():
     op = _draw["op"]
     if op is None:
         return
+    try:                                      # só na viewport onde está pintando
+        if bpy.context.region is None or bpy.context.region.as_pointer() != op.region.as_pointer():
+            return
+    except Exception:
+        return
     import gpu
     from gpu_extras.batch import batch_for_shader
     import math
@@ -152,6 +157,31 @@ _PASS = {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKP
          "MOUSESMARTZOOM", "NDOF_MOTION", "NUMPAD_0", "NUMPAD_1", "NUMPAD_2", "NUMPAD_3", "NUMPAD_4", "NUMPAD_5",
          "NUMPAD_6", "NUMPAD_7", "NUMPAD_8", "NUMPAD_9", "NUMPAD_PERIOD", "SPACE", "LEFT_ARROW", "RIGHT_ARROW",
          "UP_ARROW", "DOWN_ARROW"}
+
+
+def locate(screen, mx, my):
+    """(área, região WINDOW, region_3d) da 3D View sob o mouse (coordenadas da janela), ou None se o
+    mouse está fora de uma 3D View ou em cima da UI dela (sidebar, toolbar, cabeçalhos)."""
+    if screen is None:
+        return None
+    for area in screen.areas:
+        if area.type != "VIEW_3D":
+            continue
+        if not (area.x <= mx < area.x + area.width and area.y <= my < area.y + area.height):
+            continue
+        win = None
+        for rg in area.regions:
+            inside = rg.x <= mx < rg.x + rg.width and rg.y <= my < rg.y + rg.height
+            if not inside or rg.width <= 1 or rg.height <= 1:
+                continue
+            if rg.type == "WINDOW":
+                win = rg
+            else:
+                return None                     # sidebar/toolbar/cabeçalho por cima da viewport
+        if win is None:
+            return None
+        return area, win, area.spaces.active.region_3d
+    return None
 
 
 class NMG_OT_paint_weights(bpy.types.Operator):
@@ -255,6 +285,22 @@ class NMG_OT_paint_weights(bpy.types.Operator):
             return {"FINISHED"}
         if event.type in _PASS and not (event.type.startswith("WHEEL") and event.ctrl):
             return {"PASS_THROUGH"}
+        # o pincel segue a 3D View sob o mouse (com duas viewports, pinta na certa); em cima da
+        # sidebar/cabeçalho os cliques vão para a UI
+        loc = locate(context.screen, event.mouse_x, event.mouse_y)
+        if loc is None:
+            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+                self.painting = False
+            if event.type in {"LEFTMOUSE", "MOUSEMOVE"}:
+                return {"PASS_THROUGH"}
+        elif loc[1] != self.region:
+            if self.area is not None and loc[0] != self.area:
+                try:
+                    self.area.header_text_set(None); self.area.tag_redraw()
+                except Exception:
+                    pass
+            self.area, self.region, self.rv3d = loc
+            self._header(context)
         if event.type == "MOUSEMOVE":
             self.mouse = (event.mouse_x - self.region.x, event.mouse_y - self.region.y)
             self.subtract = event.ctrl

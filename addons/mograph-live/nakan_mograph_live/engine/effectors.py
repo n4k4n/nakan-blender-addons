@@ -36,6 +36,8 @@ CALLBACKS = {}       # GN: chave → função(pos, rot, scl, col, w, rest, attrs
 @dataclass(frozen=True)
 class EffectorSpec:
     noise_w: float = 0.0            # NOISE: 4ª dimensão (W): o desenho do ruído muda sem deslizar
+    follow: bool = False            # falloff medido onde o clone está agora (depois dos de cima), como no C4D
+    inherit_match: str = "INDEX"    # INHERIT: INDEX (i ↔ i) | NEAREST (mesmo lugar relativo, um por lugar)
     kind: str = "PLAIN"
     strength: float = 1.0
     position: tuple = (0.0, 0.0, 0.0)
@@ -101,6 +103,9 @@ def _look_quat(d, axis):
 _rand_cache = {}
 
 
+_rand_vals = {}
+
+
 def _random9(seed, n, salt=31):
     """Valores aleatórios por clone (fixos por seed): guardados, não sorteados a cada frame."""
     key = (int(seed), n, salt)
@@ -146,16 +151,25 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
     if e.kind == "PLAIN":
         pos, rot, scl = _apply_values(pos, rot, scl, w, P[None], R[None], S[None], e.uniform_scale)
     elif e.kind == "RANDOM":
-        r = _random9(e.seed, n)
-        vs = 1.0 + r[:, 6:9] * (S - 1.0)
-        if e.uniform_scale:
-            vs = np.repeat(vs[:, :1], 3, 1)
-        pos, rot, scl = _apply_values(pos, rot, scl, w, r[:, 0:3] * P, r[:, 3:6] * R, vs, e.uniform_scale)
+        # os valores por clone só mudam com seed/Position/Rotation/Scale: guardados entre frames
+        key = (int(e.seed), n, tuple(P), tuple(R), tuple(S), bool(e.uniform_scale))
+        vals = _rand_vals.get(key)
+        if vals is None:
+            r = _random9(e.seed, n)
+            vs = 1.0 + r[:, 6:9] * (S - 1.0)
+            if e.uniform_scale:
+                vs = np.repeat(vs[:, :1], 3, 1)
+            vals = (np.ascontiguousarray(r[:, 0:3] * P), np.ascontiguousarray(r[:, 3:6] * R),
+                    np.ascontiguousarray(vs))
+            if len(_rand_vals) > 8:
+                _rand_vals.clear()
+            _rand_vals[key] = vals
+        pos, rot, scl = _apply_values(pos, rot, scl, w, vals[0], vals[1], vals[2], e.uniform_scale)
     elif e.kind == "NOISE":
         from .noise import noise4_multi
         ch = noise4_multi(rest_pos, e.noise_scale, [e.seed + k for k in range(7)], float(e.noise_w))
-        ch = ch * 1.6
-        ch = np.clip(ch, -1, 1)
+        ch *= 1.6
+        np.clip(ch, -1.0, 1.0, out=ch)
         vs = 1.0 + ch[:, 6:7] * (S - 1.0)
         pos, rot, scl = _apply_values(pos, rot, scl, w, ch[:, 0:3] * P, ch[:, 3:6] * R, vs, True)
     elif e.kind == "STEP":
@@ -173,7 +187,8 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
         img = TEXTURES.get(e.tex_key)
         if img is not None:
             Mi = np.asarray(e.matrix_inv, dtype=np.float64).reshape(4, 4)
-            q = rest_pos @ Mi[:3, :3].T + Mi[:3, 3]
+            src = wp if getattr(e, "follow", False) else rest_pos    # Follow Clones: a imagem onde o clone está
+            q = src @ Mi[:3, :3].T + Mi[:3, 3]
             t = sample_texture(img, q[:, 0] * 0.5 + 0.5, q[:, 1] * 0.5 + 0.5)
             pos, rot, scl = _scalar_apply(pos, rot, scl, w, t, P, R, S, e.uniform_scale)
     elif e.kind == "INHERIT":
@@ -181,7 +196,11 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
         if data is not None and len(data[0]):
             tp, tr, ts = data
             m = len(tp)
-            k = np.arange(n) % m
+            if getattr(e, "inherit_match", "INDEX") == "NEAREST":
+                from .match import match_relative
+                k = match_relative(rest_pos, tp)
+            else:
+                k = np.arange(n) % m
             ww = np.clip(w, 0.0, 1.0)
             if e.affect_pos:
                 pos = pos + (tp[k] - pos) * ww[:, None]

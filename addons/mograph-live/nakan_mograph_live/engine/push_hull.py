@@ -55,6 +55,7 @@ class PushStats:
     budget_hit: bool = False
     seconds: float = 0.0
     compiled: bool = False
+    too_dense: bool = False   # Distance grande demais para os clones: vizinhos demais, não calculou
 
 
 # ------------------------------------------------------------------ hulls
@@ -182,8 +183,54 @@ if HAVE_NUMBA:
 
 if HAVE_NUMBA:
     @_nb.njit(parallel=True, fastmath=True, cache=True)
+    def _sap_count_nb(xs, ext, emax, order, cnt):  # pragma: no cover
+        """Sweep and prune no X (pontos já ordenados): conta, para cada i, os j seguintes cujas
+        esferas (raio = ext) se tocam."""
+        n = xs.shape[0]
+        for k in _nb.prange(n):
+            a = order[k]
+            c = 0
+            for m in range(k + 1, n):
+                b = order[m]
+                dx0 = xs[b, 0] - xs[a, 0]
+                if dx0 > ext[a] + emax:
+                    break                      # ordenado em X: nenhum seguinte alcança
+                if dx0 > ext[a] + ext[b]:
+                    continue
+                e = ext[a] + ext[b]
+                dy = xs[b, 1] - xs[a, 1]; dz = xs[b, 2] - xs[a, 2]
+                if dy > e or -dy > e or dz > e or -dz > e:
+                    continue
+                dx = xs[b, 0] - xs[a, 0]
+                if dx * dx + dy * dy + dz * dz < e * e:
+                    c += 1
+            cnt[k] = c
+
+    @_nb.njit(parallel=True, cache=True)
+    def _sap_fill_nb(xs, ext, emax, order, start, oi, oj):  # pragma: no cover
+        n = xs.shape[0]
+        for k in _nb.prange(n):
+            a = order[k]
+            c = start[k]
+            for m in range(k + 1, n):
+                b = order[m]
+                dx0 = xs[b, 0] - xs[a, 0]
+                if dx0 > ext[a] + emax:
+                    break                      # ordenado em X: nenhum seguinte alcança
+                if dx0 > ext[a] + ext[b]:
+                    continue
+                e = ext[a] + ext[b]
+                dy = xs[b, 1] - xs[a, 1]; dz = xs[b, 2] - xs[a, 2]
+                if dy > e or -dy > e or dz > e or -dz > e:
+                    continue
+                dx = xs[b, 0] - xs[a, 0]
+                if dx * dx + dy * dy + dz * dz < e * e:
+                    oi[c] = a; oj[c] = b
+                    c += 1
+
+    @_nb.njit(parallel=True, fastmath=True, cache=True)
     def _narrow_nb(ci, cj, x, r, dc, eps, W, Nw, cv, cf, lo, hi, use_hull,
-                   out_n, out_s, out_need, out_act):  # pragma: no cover
+                   out_n, out_s, out_need, out_act, warm):  # pragma: no cover
         """Fase fina por par candidato: esferas → AABB → SAT (paralelo)."""
         P = ci.shape[0]
         for p in _nb.prange(P):
@@ -213,6 +260,25 @@ if HAVE_NUMBA:
             Va = cv[a]; Vb = cv[b]; Fa = cf[a]; Fb = cf[b]
             thr = need - eps
             best = -1e30; bx = 0.0; by = 0.0; bz = 1.0
+            if warm[p]:
+                # eixo que separou este par na iteração anterior: quase sempre ainda separa
+                nx = out_n[p, 0]; ny = out_n[p, 1]; nz = out_n[p, 2]
+                ma = -1e30
+                for v in range(Va):
+                    dd = nx * W[a, v, 0] + ny * W[a, v, 1] + nz * W[a, v, 2]
+                    if dd > ma:
+                        ma = dd
+                mb = 1e30
+                for v in range(Vb):
+                    dd = nx * W[b, v, 0] + ny * W[b, v, 1] + nz * W[b, v, 2]
+                    if dd < mb:
+                        mb = dd
+                sv = (nx * dx + ny * dy + nz * dz) + mb - ma
+                if sv >= thr:
+                    out_s[p] = sv
+                    out_act[p] = 1 if sv < need + 2.0 * eps + 0.25 * need else 2
+                    continue
+                best = sv; bx = nx; by = ny; bz = nz
             for t in range(Fa + Fb + 7):
                 if t == 0:
                     nx = cx; ny = cy; nz = cz
@@ -246,6 +312,7 @@ if HAVE_NUMBA:
                         break
             out_n[p, 0] = bx; out_n[p, 1] = by; out_n[p, 2] = bz
             out_s[p] = best
+            warm[p] = 1
             out_act[p] = 1 if best < need + 2.0 * eps + 0.25 * need else 2   # 2 = longe: só obstáculo
 
     @_nb.njit(fastmath=True, cache=True)
@@ -354,9 +421,14 @@ def expansion_guess(x, d, w, p: PushParams, radius=None):
         return np.zeros_like(x)
     spacing = 0.0
     if radius is not None and n > 512:
-        # vizinho mais próximo pelo hash espacial (linear em n)
-        cell = 3.0 * float(np.median(radius))
-        a, b = candidate_pairs(x, cell)
+        # vizinho mais próximo: pares até 1,25 × o raio típico (encostados ficam a ~1,15 r)
+        rr = float(np.median(radius))
+        if HAVE_NUMBA:
+            a, b = grid_pairs(x, np.full(n, 0.625 * rr))
+            if a is None or len(a) < n // 2:
+                a, b = grid_pairs(x, np.full(n, 1.5 * rr))
+        else:
+            a, b = candidate_pairs(x, 3.0 * rr)
         if len(a):
             dist = np.sqrt(np.einsum("ij,ij->i", x[b] - x[a], x[b] - x[a]))
             nn = np.full(n, np.inf)
@@ -383,6 +455,115 @@ def random_rotations(n, p: PushParams):
     rng = np.random.default_rng([int(p.random_seed) & 0xFFFFFFFF, 2])
     e = (rng.random((n, 3)) * 2.0 - 1.0) * p.random_rotation
     return euler_xyz_to_quat(e)
+
+
+USE_SAP = True
+
+
+MAX_PAIRS = 3_000_000     # acima disso (Distance muito maior que os clones) o Push Apart não calcula
+
+
+if HAVE_NUMBA:
+    @_nb.njit(parallel=True, cache=True)
+    def _grid_pass_nb(x, ext, c, skeys, order, dims, start, oi, oj, count_only, cnt):  # pragma: no cover
+        """Grade de células (tamanho = 2 × maior raio): para cada ponto, os 27 vizinhos de célula."""
+        n = x.shape[0]
+        for k in _nb.prange(n):
+            a = order[k]
+            ca0 = c[a, 0]; ca1 = c[a, 1]; ca2 = c[a, 2]
+            w = 0 if count_only else start[k]
+            m = 0
+            for d0 in range(-1, 2):
+                q0 = ca0 + d0
+                if q0 < 0 or q0 >= dims[0]:
+                    continue
+                for d1 in range(-1, 2):
+                    q1 = ca1 + d1
+                    if q1 < 0 or q1 >= dims[1]:
+                        continue
+                    for d2 in range(-1, 2):
+                        q2 = ca2 + d2
+                        if q2 < 0 or q2 >= dims[2]:
+                            continue
+                        key = (q0 * dims[1] + q1) * dims[2] + q2
+                        s = np.searchsorted(skeys, key)
+                        while s < n and skeys[s] == key:
+                            b = order[s]
+                            s += 1
+                            if b <= a:
+                                continue
+                            e = ext[a] + ext[b]
+                            dx = x[b, 0] - x[a, 0]; dy = x[b, 1] - x[a, 1]; dz = x[b, 2] - x[a, 2]
+                            if dx * dx + dy * dy + dz * dz < e * e:
+                                if not count_only:
+                                    oi[w + m] = a; oj[w + m] = b
+                                m += 1
+            if count_only:
+                cnt[k] = m
+
+
+def grid_pairs(x, ext, max_pairs=None):
+    """Mesmo resultado do sap_pairs, por grade de células: linear no número de pares quando os clones
+    têm tamanhos parecidos (num volume denso, o sweep num eixo varre fatias inteiras)."""
+    n = len(x)
+    e0 = np.empty(0, np.int64)
+    if n < 2:
+        return e0, e0
+    xs = np.ascontiguousarray(x, dtype=np.float64)
+    ext = np.ascontiguousarray(ext, dtype=np.float64)
+    cell = max(2.0 * float(ext.max()), 1e-9)
+    lo = xs.min(0)
+    c = np.floor((xs - lo) / cell).astype(np.int64)
+    dims = (c.max(0) + 1).astype(np.int64)
+    keys = (c[:, 0] * dims[1] + c[:, 1]) * dims[2] + c[:, 2]
+    order = np.argsort(keys, kind="stable").astype(np.int64)
+    skeys = np.ascontiguousarray(keys[order])
+    cnt = np.zeros(n, np.int64)
+    _grid_pass_nb(xs, ext, c, skeys, order, dims, cnt, e0, e0, True, cnt)
+    tot = int(cnt.sum())
+    if max_pairs is not None and tot > max_pairs:
+        return None, None
+    start = np.zeros(n, np.int64)
+    if n > 1:
+        np.cumsum(cnt[:-1], out=start[1:])
+    oi = np.empty(tot, np.int64); oj = np.empty(tot, np.int64)
+    if tot:
+        _grid_pass_nb(xs, ext, c, skeys, order, dims, start, oi, oj, False, cnt)
+    return oi, oj
+
+
+def neighbor_pairs(x, ext, max_pairs=None):
+    """Escolhe a busca: grade se os tamanhos são parecidos, sweep and prune se variam muito (fratura)."""
+    ext = np.asarray(ext, dtype=np.float64)
+    if HAVE_NUMBA and len(ext) and float(ext.max()) <= 2.5 * float(np.median(ext)):
+        return grid_pairs(x, ext, max_pairs)
+    return sap_pairs(x, ext, max_pairs)
+
+
+def sap_pairs(x, ext, max_pairs=None):
+    """Pares (i, j) cujas esferas de raio ext[i] e ext[j] se tocam (sweep and prune compilado).
+    Com tamanhos variados é bem mais justo que a grade (que usa o maior raio como célula).
+    Com max_pairs: devolve (None, None) se passar disso (sem alocar)."""
+    n = len(x)
+    if n < 2:
+        e = np.empty(0, np.int64)
+        return e, e
+    xs = np.ascontiguousarray(x, dtype=np.float64)
+    ext = np.ascontiguousarray(ext, dtype=np.float64)
+    order = np.argsort(xs[:, 0], kind="stable").astype(np.int64)
+    emax = float(ext.max())
+    cnt = np.empty(n, np.int64)
+    _sap_count_nb(xs, ext, emax, order, cnt)
+    start = np.zeros(n, np.int64)
+    if n > 1:
+        np.cumsum(cnt[:-1], out=start[1:])
+    tot = int(cnt.sum())
+    if max_pairs is not None and tot > max_pairs:
+        return None, None
+    oi = np.empty(tot, np.int64); oj = np.empty(tot, np.int64)
+    if tot:
+        _sap_fill_nb(xs, ext, emax, order, start, oi, oj)
+    return oi, oj
 
 
 # ------------------------------------------------------------------ solver
@@ -423,7 +604,9 @@ def push_apart(pos, rot, scale, radius, piece_index, hulls, p: PushParams,
         W, Nw = hulls.padded(piece_index, mats)
         cv, cf = hulls.last_counts
     cutoff = 2.0 * float(r.max()) + d
-    margin = 0.5 * cutoff
+    # folga da lista de vizinhos: no máximo o tamanho de um clone (com Distance grande, metade do
+    # alcance gerava milhões de pares candidatos)
+    margin = min(0.5 * cutoff, float(r.max()))
     ci = cj = ref = None
     remaining = 0
     fast = use_numba and HAVE_NUMBA
@@ -437,18 +620,29 @@ def push_apart(pos, rot, scale, radius, piece_index, hulls, p: PushParams,
         lim = 0.5 * np.maximum(r, 1e-9)
         for it in range(int(max(p.max_iterations, 1))):
             if ref is None or np.max(np.einsum("ij,ij->i", x - ref, x - ref)) > (0.5 * margin) ** 2:
-                a, b = candidate_pairs(x, cutoff + margin)
-                if len(a):
-                    dd = x[b] - x[a]
-                    keep = np.einsum("ij,ij->i", dd, dd) < (r[a] + r[b] + d + margin) ** 2
-                    a, b = a[keep], b[keep]
-                ci, cj, ref = a.astype(np.int64), b.astype(np.int64), x.copy()
+                # mesmo critério de antes (r[a] + r[b] + d + margin), direto no sweep and prune
+                if USE_SAP:
+                    a, b = neighbor_pairs(x, r + 0.5 * (d + margin), max_pairs=MAX_PAIRS)
+                    if a is None:
+                        st.too_dense = True; st.converged = False
+                        x = np.array(pos, dtype=np.float64, copy=True)     # devolve como entrou
+                        st.seconds = time.perf_counter() - t0
+                        return x, st
+                else:
+                    a, b = candidate_pairs(x, cutoff + margin)
+                    if len(a):
+                        dd = x[b] - x[a]
+                        keep = np.einsum("ij,ij->i", dd, dd) < (r[a] + r[b] + d + margin) ** 2
+                        a, b = a[keep], b[keep]
+                    a = a.astype(np.int64); b = b.astype(np.int64)
+                ci, cj, ref = a, b, x.copy()
                 P = len(ci)
                 bn = np.empty((P, 3)); bs = np.empty(P); bneed = np.empty(P); bact = np.empty(P, np.int8)
+                bwarm = np.zeros(P, np.int8)
             if len(ci) == 0:
                 remaining = 0
                 break
-            _narrow_nb(ci, cj, x, r, dc, eps, W, Nw, cv, cf, lo, hi, use_hull, bn, bs, bneed, bact)
+            _narrow_nb(ci, cj, x, r, dc, eps, W, Nw, cv, cf, lo, hi, use_hull, bn, bs, bneed, bact, bwarm)
             remaining = _solve_nb(ci, cj, bn, bs, bneed, bact, w, mob, eps, int(sweeps), n, delta)
             if remaining == 0:
                 break

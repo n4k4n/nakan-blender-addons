@@ -1,3 +1,4 @@
+import os, tempfile; os.environ["NUMBA_CACHE_DIR"] = tempfile.mkdtemp()   # carrega noise.py com outro nome: cache próprio
 import sys; sys.path.insert(0,(__import__("os").path.dirname(__import__("os").path.abspath(__file__)) + "/../.." + '/nakan_mograph_live'))
 import numpy as np, importlib.util, time
 spec=importlib.util.spec_from_file_location("nz",(__import__("os").path.dirname(__import__("os").path.abspath(__file__)) + "/../.." + '/nakan_mograph_live/engine/noise.py'))

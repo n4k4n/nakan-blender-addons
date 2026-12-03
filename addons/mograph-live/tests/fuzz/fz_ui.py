@@ -7,6 +7,8 @@ class L:
         def f(*a, **k):
             if "text" in k and isinstance(k["text"], str): LAB.append(k["text"])
             return L2
+        if n in ("panel", "panel_prop"):
+            return lambda *a, **k: (L2, L2)
         return f
     def __setattr__(s,n,v): pass
 LAB=[]; L2=L()
@@ -30,7 +32,7 @@ for i,e in enumerate(s.effectors):
     s.effector_index=i
     for sh in shapes[:]:
         pass
-for cls in ui.classes:
+for cls in list(ui.classes) + list(ui.SECTIONS) + [ui.Sec_generators]:
     for i in range(len(s.effectors)):
         s.effector_index=i
         try:

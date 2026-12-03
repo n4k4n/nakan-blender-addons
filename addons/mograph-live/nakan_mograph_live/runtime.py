@@ -16,8 +16,8 @@ FRACTURE_DEBOUNCE = 0.12  # s parado no slider antes de refazer a fratura
 class _RT:
     __slots__ = ("pipeline", "names", "dirty", "source_dirty", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
-                 "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names",
-                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra", "trail_buf", "mw")
+                 "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names", "weight_raw",
+                 "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra", "trail_buf", "mw", "time_dep_own")
 
     def __init__(self):
         self.pipeline = None
@@ -37,6 +37,7 @@ class _RT:
         self.last_rot = None
         self.last_scl = None
         self.weight_names = []
+        self.weight_raw = []          # w_<nome exato do effector> (para o Read Clones > Effector)
         self.edit_t = 0.0             # última edição do usuário (arrastar slider)
         self.preroll_pending = False  # pré-roll adiado até o slider parar
         self.channels = {}            # alvos dos canais da fonte (Inheritance → Canal da fonte)
@@ -48,6 +49,7 @@ class _RT:
         self.trail_buf = []               # rastro ao vivo: [(frame, ids, pos, rot, scl, cor)]
         self.static_extra = (None, {})   # (clones, atributos que não mudam por frame)
         self.mw = None                    # matriz do objeto MoGraph no último cálculo (moveu → refaz)
+        self.time_dep_own = None          # depende do frame por conta própria (sem contar a fonte)?
 
 
 _state = {}
@@ -176,12 +178,17 @@ def time_dependent(ob):
         from .ops import needs_per_frame, has_stateful
         s = ob.nakan_mograph
         src = s.source_object if s.source_type in {"OBJECT", "POINTS", "TEXT"} else None
-        r.src_dynamic = bool(src is not None and (src.animation_data or src.parent is not None or any(
-            m.type == "NODES" for m in src.modifiers) or src.constraints))
+        def _dyn(o):
+            return bool(o is not None and (o.animation_data or o.parent is not None or any(
+                m.type == "NODES" for m in o.modifiers) or o.constraints or
+                (o.data is not None and getattr(o.data, "shape_keys", None) is not None)))
+        fill = s.fill_object if (s.source_type == "POINTS" and s.clone_layout == "VOLUME") else None
+        r.src_dynamic = _dyn(src) or _dyn(fill)
         try:
-            r.time_dep = bool(needs_per_frame(ob) or has_stateful(ob) or r.src_dynamic)
+            r.time_dep_own = bool(needs_per_frame(ob) or has_stateful(ob))
         except Exception:
-            r.time_dep = True
+            r.time_dep_own = True
+        r.time_dep = bool(r.time_dep_own or r.src_dynamic)
     return r.time_dep
 
 
@@ -384,54 +391,76 @@ def channel_inherit_key(ob, channel):
     return key
 
 
+class GeoField:
+    """Peso pela distância até um objeto (falloff Object / effector Volume), calculado para os pontos
+    que o falloff receber: onde os clones começaram ou onde estão agora (Follow Clones). Malha no
+    espaço do MoGraph; dentro/fora pelo winding number; distância compilada (numba)."""
+    __slots__ = ("prep", "mode", "distance", "_memo")
+
+    def __init__(self, prep, mode, distance):
+        self.prep = prep; self.mode = mode; self.distance = float(distance); self._memo = None
+
+    def __call__(self, points):
+        import zlib
+        from .engine import fill as _fill
+        pts = np.ascontiguousarray(points, dtype=np.float64)
+        sig = (id(points), pts.shape, zlib.crc32(pts.view(np.uint8)))
+        if self._memo is not None and self._memo[0] == sig:
+            return self._memo[1]
+        n = len(pts)
+        if self.prep is None:                    # objeto sem faces
+            return np.zeros(n)
+        dist = max(self.distance, 1e-9)
+        d = _fill.distance_prepared(pts, self.prep, dist)
+        t = np.clip(d / dist, 0.0, 1.0)
+        w = 1.0 - t * t * (3.0 - 2.0 * t)
+        w[~np.isfinite(d)] = 0.0
+        if self.mode == "VOLUME" and n:
+            # dentro/fora pelo winding number: aberta, non-manifold, em partes ou com normais invertidas
+            w[np.abs(_fill.winding_prepared(pts, self.prep)) > 0.5] = 1.0
+        self._memo = (sig, w)
+        return w
+
+
 def geometry_field_key(ob, f):
-    """Peso por clone pela distância até o objeto do falloff (BVH da malha avaliada)."""
+    """Campo de distância até o objeto do falloff (ver GeoField). Refeito só quando a malha, o
+    objeto ou os parâmetros mudam; os pontos entram na hora de avaliar."""
     from .engine import falloff as _fo
-    from mathutils.bvhtree import BVHTree
-    from mathutils import Vector
+    from .engine import fill as _fill
     g = f.empty
     r = peek(ob)
     if g is None or r is None or r.pipeline is None:
         return None
-    P = r.pipeline.clones.rest_pos
     dg = bpy.context.evaluated_depsgraph_get()
     ev = g.evaluated_get(dg)
     stamp = None
     if ev.type == "MESH":
         me = ev.data
         co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co)
-        stamp = (len(me.vertices), len(me.polygons), round(float(co.sum()), 5))
-    M = np.array(g.matrix_world.inverted() @ ob.matrix_world)
-    key = ("geo", g.name, stamp, tuple(np.round(M.ravel(), 6)), hash(P.tobytes()), f.geo_mode,
-           round(float(f.distance), 6))
+        stamp = (len(me.vertices), len(me.polygons), round(float(co.sum()), 5), round(float((co * co).sum()), 5))
+    Mb = np.array(ob.matrix_world.inverted() @ g.matrix_world)       # objeto do falloff → espaço do MoGraph
+    key = ("geo", g.name, ev.type, stamp, tuple(np.round(Mb.ravel(), 6)), f.geo_mode, round(float(f.distance), 6))
     if key in _fo.FIELD_DATA:
         return key
     try:
-        bvh = BVHTree.FromObject(g, dg)
-    except Exception:
-        bvh = None
-    n = len(P)
-    w = np.zeros(n)
-    if bvh is not None:
-        Pl = P @ M[:3, :3].T + M[:3, 3]
-        Mb = np.array(ob.matrix_world.inverted() @ g.matrix_world)
-        d = np.full(n, np.inf); inside = np.zeros(n, bool)
-        for i in range(n):
-            loc, nrm, _idx, _dd = bvh.find_nearest(Vector(Pl[i]))
-            if loc is None:
-                continue
-            q = np.array(loc)
-            hw = Mb[:3, :3] @ q + Mb[:3, 3]                 # ponto mais perto, no espaço da saída
-            d[i] = float(np.linalg.norm(hw - P[i]))
-            inside[i] = float(np.dot(Pl[i] - q, np.array(nrm))) < 0.0
-        t = np.clip(d / max(float(f.distance), 1e-9), 0.0, 1.0)
-        w = 1.0 - t * t * (3.0 - 2.0 * t)
-        if f.geo_mode == "VOLUME":
-            w[inside] = 1.0
+        gm = ev.to_mesh()
+    except RuntimeError:
+        gm = None
+    V = np.zeros((0, 3)); T = np.zeros((0, 3), np.int64)
+    if gm is not None:
+        try:
+            gm.calc_loop_triangles()
+            V = np.empty(len(gm.vertices) * 3); gm.vertices.foreach_get("co", V)
+            T = np.empty(len(gm.loop_triangles) * 3, np.int64); gm.loop_triangles.foreach_get("vertices", T)
+            V = V.reshape(-1, 3); T = T.reshape(-1, 3)
+        finally:
+            ev.to_mesh_clear()
+    V = V @ Mb[:3, :3].T + Mb[:3, 3]
+    field = GeoField(_fill.prepare(V, T) if len(T) else None, f.geo_mode, f.distance)
     if len(_fo.FIELD_DATA) > 32:
         for k in list(_fo.FIELD_DATA)[:-16]:
             del _fo.FIELD_DATA[k]
-    _fo.FIELD_DATA[key] = w
+    _fo.FIELD_DATA[key] = field
     return key
 
 
@@ -484,6 +513,7 @@ def falloff_specs(ob, falloffs):
                                cascade_reverse=bool(f.cascade_reverse), cascade_mode=f.cascade_mode,
                                cascade_offset=float(f.cascade_offset), cascade_width=float(f.cascade_width),
                                cascade_ease=float(f.cascade_ease), cascade_shift=int(f.cascade_shift),
+                               cascade_order=getattr(f, "cascade_order", "ID"),
                                curve_lut=_curve_lut(f), noise_w=float(f.noise_w)))
     return tuple(out)
 
@@ -505,7 +535,8 @@ def effector_specs(ob, with_map=False):
             continue
         if e.kind == "PUSH_APART":
             out.append(EffectorSpec(kind="PUSH_APART", strength=1.0, push=push_params_from_effector(e),
-                                    falloffs=falloff_specs(ob, e.falloffs)))
+                                    falloffs=falloff_specs(ob, e.falloffs),
+                                    follow=bool(getattr(e, "falloff_follow", False))))
             smap.append(ei)
             continue
         tgt = None
@@ -571,6 +602,8 @@ def effector_specs(ob, with_map=False):
                     M = np.eye(4); M[:3, :3] *= hs; M[:3, 3] = ctr
                     pinv = tuple(np.round(np.linalg.inv(M).ravel(), 9))
         out.append(EffectorSpec(
+            follow=bool(getattr(e, "falloff_follow", False)),
+            inherit_match=getattr(e, "inherit_match", "INDEX"),
             kind=kind, strength=float(e.strength), position=tuple(e.position), rotation=tuple(e.rotation),
             scale=tuple(e.scale), uniform_scale=bool(e.uniform_scale), seed=int(e.seed),
             noise_scale=float(e.noise_scale), time=0.0,
@@ -610,7 +643,7 @@ def dyn_params(ob):
                      inherit=float(d.inherit), explode_speed=float(d.explode_speed),
                      random_speed=float(d.random_speed), spin=float(d.spin), seed=int(d.seed),
                      collide=bool(d.collide), collide_iterations=int(d.collide_iterations),
-                     sleep_speed=float(d.sleep_speed))
+                     sleep_speed=float(d.sleep_speed), follow=bool(getattr(d, "falloff_follow", False)))
 
 
 def fracture_watched(ob):
@@ -761,6 +794,7 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     r.spec_map = smap
     _wn = weight_attr_names(s.effectors)
     r.weight_names = [_wn[ei] for ei in smap]
+    r.weight_raw = ["w_" + s.effectors[ei].name for ei in smap]
     r.spec_kinds = [s.effectors[ei].kind for ei in smap]
     frame = bpy.context.scene.frame_current
     start = frame_start_for(ob)
@@ -770,8 +804,11 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     from .engine.effectors import has_state
     dyn = dyn_params(ob)
     pre = 0
+    editing = (not baking and not _in_preroll and time.perf_counter() - r.edit_t < PREROLL_DEFER)
+    pseq = push_sequential(s, effs)
     need = (has_state(effs) and (frame - 1) not in r.pipeline.hist) or \
-        (dyn is not None and (frame - 1) not in r.pipeline.dyn_hist)
+        (dyn is not None and (frame - 1) not in r.pipeline.dyn_hist) or \
+        (warm and pseq and (frame - 1) not in r.pipeline.push_hist)
     if need and frame > start and not _in_preroll:
         if not baking and frame - start > PREROLL_DEFER_FRAMES and time.perf_counter() - r.edit_t < PREROLL_DEFER:
             # arrastando um slider: mostra já (memória começa aqui) e refaz o histórico quando parar
@@ -779,7 +816,8 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
             need = False
     if need and frame > start and not _in_preroll:
         r.preroll_pending = False
-        pre = preroll(ob, r, start, frame, full=dyn is not None)
+        pre = preroll(ob, r, start, frame, full=dyn is not None or (warm and pseq),
+                      state=has_state(effs), push=warm and pseq)
         effs, smap = effector_specs(ob, with_map=True)
         pf = falloff_specs(ob, s.push_apart.falloffs) if s.push_apart.enabled else ()
         dyn = dyn_params(ob)
@@ -787,7 +825,10 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     pos, rot, scl = r.pipeline.evaluate(push_params(s), time_budget, project=proj, project_key=pkey,
                                         warm=warm, smooth=warm if smooth is None else smooth,
                                         effectors=effs, push_falloffs=pf, frame=frame, start_frame=start,
-                                        dyn=dyn, dyn_falloffs=df, projectors=projectors, fps=_fps())
+                                        dyn=dyn, dyn_falloffs=df, projectors=projectors, fps=_fps(),
+                                        editing=editing)
+    if editing and (pseq or any(e.kind == "PUSH_APART" for e in effs) or s.push_apart.enabled):
+        r.preroll_pending = True          # soltou o slider: refaz o Push Apart sem o atalho da edição
     r.stats = dict(r.pipeline.last_stats)
     if pre:
         r.stats["preroll"] = pre
@@ -830,9 +871,16 @@ def frame_start_for(ob):
 _in_preroll = False
 
 
-def preroll(ob, r, start, frame, full=False):
-    """Simula de start até frame−1 para ter o histórico (Delay/Spring/Dinâmica).
-    full=True avalia tudo (a dinâmica precisa do Push Apart de cada frame)."""
+def push_sequential(s, effs):
+    """Algum Push Apart com Stabilize > 0 (o resultado de um frame parte do anterior)?"""
+    if any(e.kind == "PUSH_APART" and e.push is not None and e.push.stabilize > 0 for e in effs):
+        return True
+    return bool(s.push_apart.enabled and push_params(s) is not None and push_params(s).stabilize > 0)
+
+
+def preroll(ob, r, start, frame, full=False, state=True, push=False):
+    """Simula de start até frame−1 para ter o histórico (Delay/Spring/Dinâmica/Push Apart).
+    full=True avalia tudo (a dinâmica e o Push Apart precisam do frame anterior completo)."""
     global baking, _in_preroll
     sc = bpy.context.scene
     was = baking
@@ -841,7 +889,10 @@ def preroll(ob, r, start, frame, full=False):
     n = 0
     try:
         for f in range(start, frame):
-            if f in r.pipeline.hist and (not full or f in r.pipeline.dyn_hist):
+            done = (not state or f in r.pipeline.hist) and \
+                (not full or not dyn_params(ob) or f in r.pipeline.dyn_hist) and \
+                (not push or f in r.pipeline.push_hist)
+            if done and (state or push or full):
                 continue
             sc.frame_set(f)
             if full:
@@ -897,11 +948,16 @@ def passthrough(r, ob=None):
     c = r.pipeline.clones
     n = len(c)
     progress = None
-    for nm, w, kind in zip(getattr(r, "weight_names", []) or [], r.last_weights or [],
-                           getattr(r, "spec_kinds", []) or []):
+    raws = list(getattr(r, "weight_raw", []) or [])
+    for k, (nm, w, kind) in enumerate(zip(getattr(r, "weight_names", []) or [], r.last_weights or [],
+                                          getattr(r, "spec_kinds", []) or [])):
         w = np.asarray(w, dtype=np.float32)
         if w.shape == (n,) and nm not in out:
             out[nm] = w
+            # também com o nome exato do effector ("w_Plain 2"): o Read Clones > Effector lê por ele
+            raw = raws[k] if k < len(raws) else None
+            if raw and raw != nm and raw not in out and len(raw) <= 63:
+                out[raw] = w
         if kind == "INHERIT" and w.shape == (n,):
             progress = np.clip(w, 0.0, 1.0)          # o último Inheritance da pilha
     # dados por clone para o Geometry Nodes (node Clone Info): quem já veio do GN da fonte tem prioridade
@@ -1027,7 +1083,8 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
         me = s.live_mesh = output.new_data_mesh(f"NMG_{ob.name}_live")
     n = len(pos)
     col = r.pipeline.last_color if r.pipeline is not None else None
-    H = int(s.trail_frames)
+    from .props import trail_length
+    H = trail_length(s, bpy.context.scene)
     if H > 0:
         # rastro ao vivo: os últimos H frames seguidos ficam na malha (frames antigos antes do atual)
         ids = np.asarray(getattr(r.pipeline.clones, "ids", np.arange(n)))
@@ -1073,7 +1130,8 @@ def show_bake(ob):
             ob.data = s.bake_mesh
         n = len(s.bake_mesh.vertices) // max(s.baked_count, 1)
         output.set_inputs(ob, count=n, frame_start=s.baked_start, frame_count=s.baked_count,
-                          trail_frames=int(s.trail_frames), **_display_inputs(s))
+                          trail_frames=__import__(__package__ + ".props", fromlist=["x"]).trail_length(
+                              s, bpy.context.scene), **_display_inputs(s))
 
 
 # ------------------------------------------------------------------ handlers
@@ -1083,6 +1141,25 @@ def _outputs():
         s = getattr(ob, "nakan_mograph", None)
         if s is not None and s.is_output:
             yield ob
+
+
+def _source_changed_this_frame(ob, depsgraph):
+    """A fonte foi reavaliada na troca de frame? O depsgraph do frame_change_post só lista o que
+    depende do tempo (GN com Scene Time/Simulation, animação, pais animados…): um GN parado não
+    aparece, e reler as instâncias dele a cada frame custava ~1 ms com 10 mil clones."""
+    s = ob.nakan_mograph
+    src = s.source_object
+    if depsgraph is None or src is None or getattr(depsgraph, "mode", "VIEWPORT") != "VIEWPORT":
+        return True
+    names = {src.name} | source.fill_watched(s)
+    try:
+        for u in depsgraph.updates:
+            idd = u.id
+            if isinstance(idd, bpy.types.Object) and (idd.original or idd).name in names:
+                return True
+    except Exception:
+        return True
+    return False
 
 
 @persistent
@@ -1097,7 +1174,10 @@ def on_frame_change(scene, depsgraph=None):
         if r.pipeline is not None and not r.dirty and not time_dependent(ob):
             continue
         if r.src_dynamic:
-            r.source_dirty = True              # instâncias do GN podem ter mudado neste frame
+            if _source_changed_this_frame(ob, depsgraph):
+                r.source_dirty = True          # instâncias do GN mudaram neste frame
+            elif r.pipeline is not None and not r.dirty and not r.time_dep_own and not r.source_dirty:
+                continue                       # fonte parada e nada mais anda com o tempo: nada a fazer
         try:
             write_live(ob)
         except Exception as e:
@@ -1155,7 +1235,9 @@ def on_depsgraph_update(scene, depsgraph):
         s = ob.nakan_mograph
         src = s.source_object.name if s.source_type in {"OBJECT", "POINTS", "TEXT"} and s.source_object else None
         hit = self_moved
-        if (src and src in changed) or changed.intersection(r.names):
+        from . import source as _source
+        if (src and src in changed) or changed.intersection(r.names) or changed.intersection(_source.fill_watched(s)) \
+                or (self_moved and _source.fill_watched(s)):
             r.source_dirty = True
             hit = True
         elif changed.intersection(fracture_watched(ob)):
@@ -1169,6 +1251,7 @@ def on_depsgraph_update(scene, depsgraph):
             any_dirty = True
             if r.last_frame == scene.frame_current:
                 r.hist_invalid = True          # edição do usuário (não é a animação tocando)
+                r.edit_t = time.perf_counter()
                 if s.is_baked and not s.bake_stale:
                     s.bake_stale = True
     if any_dirty:

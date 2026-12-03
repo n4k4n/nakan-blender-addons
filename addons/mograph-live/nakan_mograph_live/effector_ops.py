@@ -62,6 +62,7 @@ class NMG_OT_effector_add(bpy.types.Operator):
         s = ob.nakan_mograph
         e = s.effectors.add()
         e.kind = self.kind
+        e.falloff_follow = True           # novos: o falloff mede onde o clone está (como no C4D)
         label = dict((k, n) for k, n, *_ in EFFECTOR_KINDS)[self.kind]
         e.name = f"{label} {sum(1 for x in s.effectors if x.kind == self.kind)}"
         if self.kind == "RANDOM":
@@ -294,7 +295,11 @@ class NMG_UL_effectors(bpy.types.UIList):
         row.prop(item, "enabled", text="")
         row.prop(item, "name", text="", emboss=False, icon=icons.get(item.kind, "DOT"))
         if len(item.falloffs):
-            row.label(text="", icon="MOD_WARP")
+            if item.falloff_follow:
+                row.label(text="", icon="MOD_WARP")
+            else:
+                # falloff do jeito antigo (mede onde o clone começou): clicar liga o Follow Clones
+                row.prop(item, "falloff_follow", text="", icon="TRACKING_BACKWARDS", emboss=False)
 
 
 classes = (NMG_OT_effector_add, NMG_OT_effector_remove, NMG_OT_effector_move, NMG_OT_falloff_add,

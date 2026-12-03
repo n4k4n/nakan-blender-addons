@@ -157,7 +157,7 @@ def upgrade_existing():
 
 
 
-_READER_VERSION = 3
+_READER_VERSION = 4
 
 
 def get_reader():
@@ -170,8 +170,9 @@ def get_reader():
         t = bpy.data.node_groups.new(READER, "GeometryNodeTree")
     else:
         t.nodes.clear()
-    t.description = ("The result of a Nakan MoGraph object: instances (with color, clone_index, piece_index, Geometry "
-                     "Nodes attributes and w_<effector>) or points with rotation/scale")
+    t.description = ("The result of a Nakan MoGraph object. Instances: the clones themselves (the real pieces, ready "
+                     "to edit, realize or shade), with every clone attribute. Points: one point per clone with "
+                     "rotation/scale. Weight: the weight of the effector named in Effector, on either")
     io = t.interface
 
     def sock(name, in_out, stype, desc=""):
@@ -182,11 +183,22 @@ def get_reader():
         s_.description = desc
         return s_
     sock("MoGraph Object", "INPUT", "NodeSocketObject", "The _MoGraph object to read")
-    sock("Instances", "OUTPUT", "NodeSocketGeometry")
-    sock("Points", "OUTPUT", "NodeSocketGeometry")
+    sock("Effector", "INPUT", "NodeSocketString",
+         "Name of an effector as it shows in the list (e.g. Plain 2): its weight comes out of Weight")
+    sock("Instances", "OUTPUT", "NodeSocketGeometry",
+         "The clones themselves (the real pieces), with color, clone_index, piece_index, progress, speed, "
+         "w_<effector>… Realize them, edit them, or read the attributes in a material (Attribute: Instancer)")
+    sock("Points", "OUTPUT", "NodeSocketGeometry", "One point per clone with rotation, scale and the same attributes")
     sock("Trails", "OUTPUT", "NodeSocketGeometry",
          "One curve per clone through its last positions (set Trail Frames in the MoGraph panel). "
          "Point attribute trail_age: 0 = now, 1 = oldest")
+    ws = sock("Weight", "OUTPUT", "NodeSocketFloat",
+              "Weight (0–1) of the effector named in Effector, now. A field: use it on Instances or Points "
+              "(e.g. Color Ramp → Store Named Attribute for a material)")
+    try:
+        ws.structure_type = "FIELD"
+    except Exception:
+        pass
     N, L = t.nodes, t.links
     gi = N.new("NodeGroupInput"); gi.location = (-800, 0)
     go = N.new("NodeGroupOutput"); go.location = (900, 0)
@@ -227,6 +239,14 @@ def get_reader():
     L.new(i2p.outputs[0], rm.inputs["Geometry"])
     L.new(rm.outputs[0], go.inputs["Points"])
     L.new(sep.outputs["Curve"], go.inputs["Trails"])
+    # Weight: o atributo "w_" + nome do effector (o addon grava os dois nomes: exato e w_plain_2)
+    pre = N.new("FunctionNodeInputString"); pre.location = (300, -600); pre.string = "w_"
+    js = N.new("GeometryNodeStringJoin"); js.location = (500, -550)
+    L.new(gi.outputs["Effector"], js.inputs["Strings"])
+    L.new(pre.outputs[0], js.inputs["Strings"])          # a última ligação entra primeiro: "w_" + nome
+    wa = N.new("GeometryNodeInputNamedAttribute"); wa.data_type = "FLOAT"; wa.location = (700, -550)
+    L.new(js.outputs[0], wa.inputs["Name"])
+    L.new(wa.outputs["Attribute"], go.inputs["Weight"])
     t["nmg_v"] = _READER_VERSION
     return t
 
@@ -487,7 +507,9 @@ def generators_of(ob):
                         and n.inputs["MoGraph Object"].default_value == ob for n in groups)
             if not reads:
                 continue
-            if tr is not None and any(n.node_tree == tr for n in groups):
+            if m.node_group.get("nmg_kind") == "TRAIL":
+                out.append((o, "TRAIL", m))
+            elif tr is not None and any(n.node_tree == tr for n in groups):
                 out.append((o, "TRACER", m))
             elif ms is not None and any(n.node_tree == ms for n in groups):
                 out.append((o, "MOSPLINE", m))
@@ -597,8 +619,9 @@ def build_generator_tree(src, kind):
     """Árvore do objeto Tracer/MoSpline: o gerador + tubo opcional pelo 'Curve to hair shape',
     com todos os controles no modificador (o tubo em painéis)."""
     from . import gn_nodes
-    t = bpy.data.node_groups.new(f"{src.name} {'Tracer' if kind == 'TRACER' else 'MoSpline'}", "GeometryNodeTree")
+    t = bpy.data.node_groups.new(f"{src.name} {GEN_NAMES[kind]}", "GeometryNodeTree")
     t.is_modifier = True
+    t["nmg_kind"] = kind
     io = t.interface
     io.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     io.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -617,6 +640,25 @@ def build_generator_tree(src, kind):
         rad = N.new("GeometryNodeSetCurveRadius"); rad.location = (250, 0)   # raio 1: Scale = espessura
         rad.inputs["Radius"].default_value = 1.0
         L.new(curve, rad.inputs["Curve"]); curve = rad.outputs[0]
+        weight_attr = None
+    elif kind == "TRAIL":
+        # rastro de movimento: as curvas Trails do Read Clones (uma por clone, pelas últimas posições),
+        # viradas para a raiz ficar no clone e a ponta no fim do rastro (Tip Radius afina a cauda)
+        rd = N.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (0, 0)
+        rd.inputs["MoGraph Object"].default_value = src
+        # curvas sem comprimento (clone parado) saem; as curtas afinam (raio = comprimento / 2 × Scale, até 1):
+        # o rastro nasce fino e some quando o clone para, sem o cap redondo inchar numa curva quase sem tamanho
+        sl = N.new("GeometryNodeSplineLength"); sl.location = (0, -250)
+        dz = N.new("FunctionNodeCompare"); dz.data_type = "FLOAT"; dz.operation = "LESS_THAN"; dz.location = (150, -250)
+        L.new(sl.outputs["Length"], dz.inputs[0]); dz.inputs[1].default_value = 1e-5
+        dl = N.new("GeometryNodeDeleteGeometry"); dl.domain = "CURVE"; dl.location = (150, 0)
+        L.new(rd.outputs["Trails"], dl.inputs["Geometry"]); L.new(dz.outputs[0], dl.inputs["Selection"])
+        rev = N.new("GeometryNodeReverseCurve"); rev.location = (300, 0)
+        L.new(dl.outputs[0], rev.inputs["Curve"])
+        rad = N.new("GeometryNodeSetCurveRadius"); rad.location = (450, 0)
+        trail_len = sl.outputs["Length"]
+        rad_node = rad
+        L.new(rev.outputs[0], rad.inputs["Curve"]); curve = rad.outputs[0]
         weight_attr = None
     else:
         rd = N.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (-300, 0)
@@ -654,6 +696,18 @@ def build_generator_tree(src, kind):
     gi = N.new("NodeGroupInput"); gi.location = (-600, -300)
     for outer, node, inner in pairs:
         _link_by_id(t, gi, outer, node, inner)
+    if kind == "TRAIL":
+        sc_in = next((o for o, nd, i in pairs if nd == hs and i.name == "Scale"), None)
+        dv = N.new("ShaderNodeMath"); dv.operation = "DIVIDE"; dv.use_clamp = True; dv.location = (300, -250)
+        L.new(trail_len, dv.inputs[0])
+        mul = N.new("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.location = (150, -400)
+        mul.inputs[1].default_value = 2.0
+        if sc_in is not None:
+            L.new(next(x for x in gi.outputs if x.identifier == sc_in.identifier), mul.inputs[0])
+        else:
+            mul.inputs[0].default_value = 0.05
+        L.new(mul.outputs[0], dv.inputs[1])
+        L.new(dv.outputs[0], rad_node.inputs["Radius"])
     for outer, node, inner in pairs:             # menus: o padrão só vale depois de ligado
         if outer.socket_type == "NodeSocketMenu":
             try:
@@ -678,15 +732,18 @@ def build_generator_tree(src, kind):
     return t
 
 
+GEN_NAMES = {"TRACER": "Tracer", "MOSPLINE": "MoSpline", "TRAIL": "Trail"}
+
+
 def _new_generator_object(src, kind):
     from . import output
     t = build_generator_tree(src, kind)
-    nm = f"{src.name}_{'Tracer' if kind == 'TRACER' else 'MoSpline'}"
+    nm = f"{src.name}_{GEN_NAMES[kind]}"
     cu = bpy.data.curves.new(nm, "CURVE")
     ob = bpy.data.objects.new(nm, cu)
     output.link_helper(src, ob)
     ob.matrix_world = src.matrix_world
-    mod = ob.modifiers.new("Tracer" if kind == "TRACER" else "MoSpline", "NODES")
+    mod = ob.modifiers.new(GEN_NAMES[kind], "NODES")
     mod.node_group = t
     return ob, mod
 
@@ -706,7 +763,7 @@ class NMG_OT_add_tracer(bpy.types.Operator):
 
     def execute(self, context):
         ob, _mod = _new_generator_object(context.object, "TRACER")
-        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Tracer and MoSpline) and on its modifier.")
+        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Generator > Curves) and on its modifier.")
         return {"FINISHED"}
 
 
@@ -731,7 +788,28 @@ class NMG_OT_add_mospline(bpy.types.Operator):
             v = mod_input(mod, "Length")
             if v is not None:
                 v.value = float(max(np.linalg.norm(c.bbox_max - c.bbox_min) * 0.15, 0.05))
-        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Tracer and MoSpline) and on its modifier.")
+        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Generator > Curves) and on its modifier.")
+        return {"FINISHED"}
+
+
+class NMG_OT_add_trail(bpy.types.Operator):
+    bl_idname = "nakan_mograph.add_trail"
+    bl_label = "Create Trail (Motion Trail Behind Each Clone)"
+    bl_description = ("Creates an object with a curve behind each clone through its last positions, so every move "
+                      "leaves a trail. Trail Frames sets how long it is; Tube makes it a mesh with 'Curve to hair shape'")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and ob.nakan_mograph.is_output
+
+    def execute(self, context):
+        src = context.object
+        if src.nakan_mograph.trail_frames == 0:
+            src.nakan_mograph.trail_frames = 20
+        ob, _mod = _new_generator_object(src, "TRAIL")
+        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Generator > Curves).")
         return {"FINISHED"}
 
 
@@ -921,7 +999,7 @@ def _add_menu(self, context):
         self.layout.menu(NODE_MT_nakan_mograph.bl_idname, icon="MOD_PARTICLE_INSTANCE")
 
 
-classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_mospline, NMG_OT_generator_select,
+classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_mospline, NMG_OT_add_trail, NMG_OT_generator_select,
            NMG_OT_generator_remove, NMG_OT_add_group_node, NODE_MT_nakan_mograph)
 
 

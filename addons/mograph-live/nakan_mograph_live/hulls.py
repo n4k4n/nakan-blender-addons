@@ -7,8 +7,31 @@ from .engine import Hulls
 
 _cache = {}
 
+MAX_HULL_VERTS = 32      # hulls maiores (uma UV Sphere tem ~480) são simplificados para o Push Apart
 
-def hull_of_points(co):
+
+def _fib_dirs(k):
+    i = np.arange(k) + 0.5
+    phi = np.arccos(1.0 - 2.0 * i / k)
+    th = np.pi * (1.0 + 5 ** 0.5) * i
+    return np.stack([np.cos(th) * np.sin(phi), np.sin(th) * np.sin(phi), np.cos(phi)], 1)
+
+
+def simplify_points(pts, max_verts=MAX_HULL_VERTS):
+    """Os pontos mais extremos em direções espalhadas (até max_verts): um hull inscrito no original,
+    quase igual para colisão e muito mais leve (o custo do SAT cresce com vértices × faces)."""
+    pts = np.asarray(pts, dtype=np.float64)
+    if len(pts) <= max_verts:
+        return pts
+    c = pts.mean(0)
+    for k in range(max_verts, 6, -2):
+        idx = np.unique(np.argmax((pts - c) @ _fib_dirs(k).T, axis=0))
+        if len(idx) <= max_verts:
+            return pts[idx]
+    return pts[np.unique(np.argmax((pts - c) @ _fib_dirs(8).T, axis=0))]
+
+
+def hull_of_points(co, simplify=True):
     """co (V,3) → (vértices do hull (H,3), normais das faces (F,3) para fora)."""
     co = np.asarray(co, dtype=np.float64)
     if len(co) < 4:
@@ -42,6 +65,12 @@ def hull_of_points(co):
         nrm = nrm[L > 1e-9] / L[L > 1e-9][:, None]
         if len(nrm) < 3:
             raise ValueError("flat hull")
+        if simplify and len(pts) > MAX_HULL_VERTS:
+            red = simplify_points(pts)
+            if len(red) >= 4:
+                rp, rn = hull_of_points(red, simplify=False)
+                if len(rn) >= 3:
+                    return rp, rn
         return pts, nrm
     except Exception:
         lo, hi = co.min(0), co.max(0)

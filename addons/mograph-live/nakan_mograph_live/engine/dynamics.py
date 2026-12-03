@@ -19,6 +19,7 @@ from .push_hull import push_apart, PushParams
 @dataclass(frozen=True)
 class DynParams:
     gravity: tuple = (0.0, 0.0, -9.81)      # no espaço da saída
+    follow: bool = False                     # falloffs medem onde os effectors deixaram o clone
     dt: float = 1.0 / 24.0
     substeps: int = 2
     floor: bool = True

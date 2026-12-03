@@ -10,7 +10,7 @@ me = bpy.data.meshes.new("c"); bm = bmesh.new(); bmesh.ops.create_icosphere(bm, 
 ob = bpy.data.objects.new("S", me); sc.collection.objects.link(ob)
 bpy.context.view_layer.objects.active = ob; ob.select_set(True)
 scn = sc.nakan_mograph; scn.source_type = "FRACTURE"
-scn.max_pieces = 600; scn.cell_size = 0.1
+scn.max_pieces = int(sys.argv[-1]) if sys.argv[-1].isdigit() else 600; scn.cell_size = 0.1
 t0=time.perf_counter(); bpy.ops.nakan_mograph.generate(); print("gen", round(time.perf_counter()-t0,2))
 out = bpy.context.object; s = out.nakan_mograph
 print("clones", len(runtime.rt(out).pipeline.clones), [e.kind for e in s.effectors])

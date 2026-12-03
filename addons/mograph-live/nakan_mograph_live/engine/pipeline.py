@@ -37,6 +37,9 @@ def base_color(c):
     return np.ones((n, 3))
 
 
+
+WARM_KEEP = 0.6    # Push Apart: parte do empurrão do frame anterior que entra como ponto de partida
+
 class Pipeline:
     def __init__(self, clones):
         self.clones = clones
@@ -44,7 +47,11 @@ class Pipeline:
         self.last_stats = {}
         self.last_weights = []
         self.last_color = None    # (N,3) cor por clone (effectors com Cor ligada); None = branco
-        self._prev = {}           # índice do Push Apart → (offset, distance)
+        self._prev = {}           # índice do Push Apart → (offset, distance) da última avaliação
+        self.push_hist = {}       # frame → {índice do Push Apart: estado} (tocar = pular para o frame)
+        self._frame = None
+        self._start = None
+        self._editing = False
         self.hist = {}            # frame → estado dos effectors com memória
         self.dyn_hist = {}        # frame → estado da dinâmica
         self.needs_preroll = False
@@ -82,6 +89,7 @@ class Pipeline:
             return st
         self.hist = {f: remap_state(v) for f, v in old.hist.items()}
         self.dyn_hist = {}
+        self.push_hist = {}
         self._prev = {k: (np.nan_to_num(remap(v[0])), v[1],
                           None if len(v) < 3 or v[2] is None else np.nan_to_num(remap(v[2])))
                       for k, v in old._prev.items()
@@ -90,6 +98,7 @@ class Pipeline:
     def reset_history(self):
         self.hist = {}
         self.dyn_hist = {}
+        self.push_hist = {}
 
     def reset_temporal(self):
         self._prev = {}
@@ -99,16 +108,31 @@ class Pipeline:
 
     # -------------------------------------------------------------- Push Apart
     def _push(self, idx, pos, rot, scl, pp: PushParams, falloffs, time_budget, project, project_key,
-              warm, smooth, use_numba):
+              warm, smooth, use_numba, follow=False):
         c = self.clones
         if pp.random_rotation:
             rr = random_rotations(len(c), pp)
             rot = quat_mul(rot, rr)
-        dist_w = falloff_weights(c.rest_pos, list(falloffs), {"attrs": getattr(c, "attrs", {})}) if falloffs else None
+        dist_w = falloff_weights(pos if follow else c.rest_pos, list(falloffs),
+                                 {"attrs": getattr(c, "attrs", {})}) if falloffs else None
         key = ("push", idx, _akey(pos, rot, scl), pp.key(), tuple(falloffs), project_key, c.version)
-        prev = self._prev.get(idx)
-        smooth = warm if smooth is None else smooth
-        use_warm = warm and prev is not None and prev[0].shape == pos.shape and (pp.stabilize > 0 or not smooth)
+        # De onde vem o ponto de partida:
+        #  editando (slider/Empty no mesmo frame): a última avaliação, sem amortecer (resposta imediata);
+        #  Stabilize > 0: o frame anterior guardado em push_hist, então o frame N dá o mesmo resultado
+        #   tocando ou pulando para ele (sem o anterior, o runtime faz o pré-roll);
+        #  Stabilize = 0: do zero em todo frame (sem memória).
+        f = self._frame
+        if f is None or self._editing:
+            prev = self._prev.get(idx); src = "edit"
+        elif pp.stabilize > 0:
+            ph = self.push_hist.get(f - 1)
+            prev = ph.get(idx) if ph else None; src = "seq"
+            if prev is None and self._start is not None and f > self._start:
+                self.needs_preroll = True
+        else:
+            prev = None; src = "fresh"
+        use_warm = warm and prev is not None and prev[0].shape == pos.shape
+        smooth = use_warm and src == "seq"
         hit = self._cache.get(("push", idx))
         if not use_warm and hit is not None and hit[0] == key:
             new_pos, stats = hit[1]
@@ -117,7 +141,21 @@ class Pipeline:
             if use_warm:
                 pd = prev[1] or 0.0
                 s = min(1.0, pp.distance / pd) if pd > 1e-9 else 1.0
+                # relaxa o empurrão herdado: o solver só afasta, então um empurrão que deixou de ser
+                # necessário (um clone voando por dentro dos outros) ficava para sempre e espalhava a forma.
+                # Encolhendo um pouco a cada frame, o que sobra volta ao lugar e o resto o solver refaz.
+                # relaxa o empurrão herdado dos clones PARADOS enquanto outros se mexem: o solver só afasta,
+                # então um clone já pousado empurrado por outro que passou por dentro dele ficava deslocado
+                # para sempre e a forma se espalhava. Quem se mexe não relaxa (numa grade com Noise, nada
+                # relaxa e o custo fica o de antes); com tudo parado nada relaxa (resultado estável).
                 init = prev[0] * s
+                pin = prev[3] if len(prev) > 3 else None
+                if pin is not None and pin.shape == pos.shape:
+                    tol = 1e-5 * (1.0 + float(np.abs(pos).max(initial=0.0)))
+                    moved = np.abs(pin - pos).max(axis=1) > tol
+                    if moved.any() and not moved.all():
+                        init = init.copy()
+                        init[~moved] *= WARM_KEEP
                 # falloff: onde o peso caiu, o deslocamento anterior cai junto (o solver só afasta e os
                 # clones de peso 0 ficam parados, então sem isso o empurrão ficava para sempre)
                 if dist_w is not None:
@@ -140,14 +178,21 @@ class Pipeline:
                     new_pos = project(new_pos)
             elif not use_warm and not stats.budget_hit:
                 self._cache[("push", idx)] = (key, (new_pos, stats))
-        self._prev[idx] = (new_pos - pos, pp.distance, None if dist_w is None else np.asarray(dist_w).copy())
+        tup = ((new_pos - pos).astype(np.float32), pp.distance,
+               None if dist_w is None else np.asarray(dist_w, dtype=np.float32).copy(), pos.astype(np.float32))
+        self._prev[idx] = tup
+        if f is not None and src != "edit":
+            self.push_hist.setdefault(f, {})[idx] = tup
+            if len(self.push_hist) > 1000:              # memória: guarda os frames mais perto do atual
+                for k in sorted(self.push_hist, key=lambda k: abs(k - f))[600:]:
+                    del self.push_hist[k]
         w = dist_w if dist_w is not None else np.ones(len(c))
         return new_pos, rot, stats, w
 
     # -------------------------------------------------------------- tudo
     def evaluate(self, push_p: PushParams = None, time_budget=None, project=None, project_key=None,
                  warm=False, smooth=None, use_numba=True, effectors=(), push_falloffs=(), frame=None,
-                 start_frame=None, dyn=None, dyn_falloffs=(), projectors=None, fps=24.0):
+                 start_frame=None, dyn=None, dyn_falloffs=(), projectors=None, fps=24.0, editing=False):
         """Retorna (pos (N,3), rot (N,4), scale (N,3)) e preenche last_stats.
 
         effectors:  EffectorSpec em ordem; kind PUSH_APART leva .push (PushParams).
@@ -161,6 +206,9 @@ class Pipeline:
         if push_p is not None:
             stack.append(EffectorSpec("PUSH_APART", push=push_p, falloffs=tuple(push_falloffs)))
         f = 0 if frame is None else int(frame)
+        self._frame = None if frame is None else f
+        self._start = start_frame
+        self._editing = bool(editing)
         prev_state = self.hist.get(f - 1)
         if not isinstance(prev_state, dict):
             prev_state = None
@@ -177,11 +225,13 @@ class Pipeline:
         snaps = []                                 # estado antes de cada effector (ReEffector volta para ele)
         for idx, e in enumerate(stack):
             snaps.append((pos, rot, scl, col))
+            # onde o falloff mede cada clone: onde ele está agora (depois dos effectors de cima) ou onde começou
+            wp = pos if getattr(e, "follow", False) else c.rest_pos
             if e.kind == "REEFFECTOR":
                 gm = None
                 if gleft > 0:
                     gm = gmult; gleft -= 1
-                wf = combine(c.rest_pos, list(e.falloffs), ctx) * e.strength
+                wf = combine(wp, list(e.falloffs), ctx) * e.strength
                 if gm is not None:
                     wf = wf * gm
                 ww = np.clip(wf, 0.0, 1.0)
@@ -199,7 +249,7 @@ class Pipeline:
                 weights.append(wf)
                 continue
             if e.kind == "GROUP":
-                gw = combine(c.rest_pos, list(e.falloffs), ctx) * e.strength
+                gw = combine(wp, list(e.falloffs), ctx) * e.strength
                 gmult, gleft = np.clip(gw, 0.0, None), max(int(e.group_size), 0)
                 weights.append(gw)
                 continue
@@ -215,19 +265,19 @@ class Pipeline:
                 elif push_p is not None and idx == len(stack) - 1:
                     proj, pkey = project, project_key
                 pos, rot, stats, w = self._push(idx, pos, rot, scl, e.push, e.falloffs, time_budget, proj, pkey,
-                                                warm, smooth, use_numba)
+                                                warm, smooth, use_numba, follow=getattr(e, "follow", False))
             else:
                 wf = None
                 if has_temporal(e.falloffs):
                     pf = prev_state.get(("f", idx)) if prev_state is not None else None
                     if pf is None and start_frame is not None and f > start_frame:
                         self.needs_preroll = True
-                    wf, fst = combine_state(c.rest_pos, e.falloffs, ctx, pf)
+                    wf, fst = combine_state(wp, e.falloffs, ctx, pf)
                     new_state[("f", idx)] = fst; si += 1
                 if gm is not None:
-                    wf = (combine(c.rest_pos, list(e.falloffs), ctx) if wf is None else wf) * gm
+                    wf = (combine(wp, list(e.falloffs), ctx) if wf is None else wf) * gm
                 if e.kind == "GN":
-                    w = (combine(c.rest_pos, list(e.falloffs), ctx) if wf is None else wf) * e.strength
+                    w = (combine(wp, list(e.falloffs), ctx) if wf is None else wf) * e.strength
                     cb = CALLBACKS.get(e.tex_key)
                     cur_col = col if col is not None else base_color(c)
                     res = cb(pos, rot, scl, cur_col, w, c.rest_pos, getattr(c, "attrs", {}),
@@ -249,14 +299,16 @@ class Pipeline:
                     if prev_state is None and start_frame is not None and f > start_frame:
                         self.needs_preroll = True
                     st = prev_state.get(("e", idx)) if prev_state is not None else None
+                    if wf is None and getattr(e, "follow", False):
+                        wf = combine(wp, list(e.falloffs), ctx)
                     pos, rot, scl, w, ns = _stateful(pos, rot, scl, c.rest_pos, e, st, ctx, wf)
                     new_state[("e", idx)] = ns; si += 1
                 else:
-                    pos, rot, scl, w = apply(pos, rot, scl, c.rest_pos, e, weight_points=c.rest_pos, ctx=ctx, w=wf)
+                    pos, rot, scl, w = apply(pos, rot, scl, c.rest_pos, e, weight_points=wp, ctx=ctx, w=wf)
                 if e.affect_color:
                     if col is None:
                         col = base_color(c)
-                    col = color_step(col, c.rest_pos, e, w)
+                    col = color_step(col, wp, e, w)
             weights.append(w)
         if si:
             self.hist[f] = new_state
@@ -264,7 +316,8 @@ class Pipeline:
             prev = self.dyn_hist.get(f - 1)
             if prev is None and start_frame is not None and f > start_frame:
                 self.needs_preroll = True
-            act = falloff_weights(c.rest_pos, list(dyn_falloffs), ctx) if dyn_falloffs else np.ones(len(c))
+            act = falloff_weights(pos if getattr(dyn, "follow", False) else c.rest_pos, list(dyn_falloffs), ctx) \
+                if dyn_falloffs else np.ones(len(c))
             pos, rot, st = dyn_step(prev, pos, rot, scl, act, c, dyn)
             self.dyn_hist[f] = st
             self.last_dyn = st

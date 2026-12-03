@@ -1,5 +1,80 @@
 # Changelog
 
+## 1.8.0 — Cloner > Volume, fixed panels, faster
+- A MoGraph made from Geometry Nodes points switches by itself to one clone per instance when the tree starts making
+  instances (e.g. you add Instance on Points later).
+- **Trail**: short trails no longer swell (round caps with Tip Radius 0 blew up on a near-zero curve): the trail is
+  born thin, reaches Scale and thins out when the clone stops. New **Whole Path**: the trail keeps the whole path from
+  the start of the scene, so only the head moves.
+- **Apply on Geometry Nodes that output only points** (Points, Distribute…): one clone per point ("Clone Each Point")
+  instead of the "No pieces found" error.
+- **Generator > Trail**: a motion trail behind each clone. Every move leaves a curve through the clone's last
+  positions (Trail Frames sets the length), live and from the bake. Tube turns it into a mesh with 'Curve to hair shape',
+  rooted at the clone, so Tip Radius thins the tail. Tracer, MoSpline and Trail now live in Generator > Curves.
+- Fracture, Cloner and Parts are only in the Generator **+** menu (the duplicate button row is gone).
+- **Tube with all your 'Curve to hair shape' settings** in the MoGraph panel (Tracer and MoSpline): Profile (Width,
+  Height), Resample, Caps (Round, Merge), UV Map, Shape and Normalize UV, in the same panels as the node group. A panel's
+  on/off sits in its header, and settings that only apply to one mode show only in that mode.
+- **Inheritance > Match**: *Index* (clone 1 to place 1, as before) or *Nearest*: each clone goes to the place in the same
+  relative spot of the target (top to top, left to left), one per place when it can. Morphing one filled shape into
+  another (Suzanne into a sphere) now flows instead of every clone crossing the whole shape. Computed once, then cached.
+- **Clearer panel**: every section (Generator, Effectors, Dynamics, Bake, Output) sits in its own outlined frame.
+- **Cloner > Volume**: fills the volume of another object with clones, like bricks or Lego. Pick the
+  **Fill Object**; **Spacing** starts at the clone's size (touching), **Stagger** shifts every other layer
+  by half a step and **Shell** keeps only a crust near the surface. **Rotation** turns every clone and **Scale** sizes
+  them with the spacing following: smaller clones = more of them filling the volume, always touching. Any mesh is read as solid: open,
+  non-manifold, in many parts or with flipped normals. The grid follows the object's axes; moving,
+  rotating or animating the Fill Object carries the clones with it without recomputing the volume.
+- **Cloner from a collection**: on a MoGraph applied to a collection, Generator > Cloner clones the collection's
+  objects (Random or Sequence), so Cloner > Volume fills another object with them. **Back to Collection**
+  returns to one clone per object.
+- **Cloner > Sort**: with a collection, the objects follow an axis in bands (first object at one end, last at the
+  other; X, Y, Z or reversed).
+- **Push Apart on big volumes**: neighbour search compiled on a grid (a dense Volume fill was ~15× slower), smaller
+  neighbour margin, hulls with many vertices simplified to 32 (a UV Sphere has ~480) and a guard when Distance is
+  far bigger than the clones (the panel says so instead of freezing). In Cloner > Volume, changing Scale scales the
+  Push Apart Distance with it. A 29k-clone fill on the Mac went from ~2 s to ~0.16 s per update.
+- **Panels**: one panel with fixed sections, always in this order: Generator, Effectors, Dynamics, Bake,
+  Output and Utilities. Before, Blender saved the sub-panel order in each file and they came back mixed up.
+  **Tracer and MoSpline** now live inside Generator (they are also in its + menu).
+- **Viewport Display in Vertices (Deform)**: Points shows only the vertices (with Show %), Box shows the box
+  of the deformed mesh. Before, the whole mesh stayed visible.
+- **Falloffs follow the clones** (like Cinema 4D): an effector's falloff now measures each clone where it is
+  after the effectors above it (move clones up with one Plain, a box up there catches them for the next).
+  New effectors do this; effectors from older files keep measuring where the clones started, and the
+  arrow icon next to **Falloff** switches it.
+- **ID Cascade > Order**: **ID** (as before) or **Falloff**: point by point, by the falloff layers above
+  it (the clones they reach the most go first). Good with Inheritance. **Random**: a random order, with Seed.
+- **Falloffs fold**: each falloff is a collapsible panel (on/off, shape, blend and remove stay in its header).
+- **Weight Dots** toggle in Output and Utilities > Viewport Display (same as the eye in Effectors).
+- **Volume effector / Volume falloff**: inside and outside are now right for open or non-manifold meshes
+  and flipped normals, and only clones near the edge are searched (faster).
+- **Falloff Paint brush**: paints in the 3D View under the mouse (with two viewports it paints in the
+  right one), clicks on the sidebar go to the sidebar, and the brush circle shows only where you paint.
+- **Performance**: a source made with Geometry Nodes is only read again on frames where it really changes
+  (a still GN source cost ~1 ms per frame with 10k clones); Noise reuses the X/Y/Z part between frames
+  (~2× faster); Random keeps its values between frames; Push Apart finds pairs by sweep and prune and
+  reuses the last separating axis (about twice as many iterations in the same time with 2000 pieces).
+- Fix: **Push Apart with moving clones** (e.g. a Plain with ID Cascade bringing them in): the push from earlier
+  frames piled up (clones flying through the ones already landed shoved them for good) and scattered the shape.
+  Clones that stand still while others move now let go of that push; when nothing moves, nothing changes.
+- **Same frame, same result**: with Push Apart (Stabilize above 0), a frame now looks the same whether you
+  play up to it, jump to it or render it alone. Jumping to a frame not computed yet fills in the frames
+  before it once (like Delay/Spring); Stabilize 0 computes each frame on its own.
+- **Follow Clones everywhere**: the Push Apart falloffs, the Dynamics falloffs (arrow next to its Falloff;
+  on in new MoGraph objects) and the Shader effector's image and colour also measure where the clone is now.
+  In the effector list, an effector still measuring where the clones started shows a back-arrow icon: click
+  it to switch.
+- **Read Clones**: new **Effector** field (type the effector's name as in the list, e.g. Plain 2) and a **Weight**
+  output with its weight on each clone (works on Instances and Points). Instances is the clones themselves
+  (the real pieces) with every attribute, ready to edit, realize or shade. Each weight is also stored under
+  the effector's exact name (w_Plain 2) next to w_plain_2.
+- **Volume effector and Object falloff follow the clones**: with Follow Clones on, they measure each clone
+  where it is now (a Plain moves clones into the box, the Volume below catches them). The distance to the
+  object is now compiled (faster also in the old mode).
+- Fix: an animated Fill Object, shape keys on the source and GN sources that read moving objects update
+  during playback.
+
 ## 1.7.2
 - ID Cascade: Invert is back next to Last to First (for clones appearing one by one).
 

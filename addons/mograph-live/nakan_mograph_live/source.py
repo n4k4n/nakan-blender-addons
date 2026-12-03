@@ -613,13 +613,90 @@ def layout_points(s):
     return None
 
 
+_fill_cache = {}
+
+
+def _fill_key(s, fo, me_sig, scale):
+    """Só o que muda QUAIS pontos ficam dentro: malha, escala, Spacing, Stagger, Shell. Mover ou girar
+    o Fill Object só transforma os pontos guardados (animar o objeto não refaz o volume)."""
+    return (fo.name, me_sig, tuple(round(v, 7) for v in scale),
+            tuple(round(v, 7) for v in fill_step(s)), bool(s.fill_stagger), round(float(s.fill_shell), 7))
+
+
+def fill_step(s):
+    """Passo real da grade: Spacing × Scale (clone menor → mais clones, sempre encostados)."""
+    return tuple(float(a) * float(b) for a, b in zip(s.fill_spacing, s.fill_scale))
+
+
+def fill_layout(out_ob, depsgraph):
+    """Cloner > Volume: posições (espaço do MoGraph) dos clones que preenchem o volume do Fill Object.
+    A grade segue os eixos do Fill Object (sem a escala dele: o Spacing é em metros)."""
+    from .engine import fill as _fill
+    from mathutils.bvhtree import BVHTree
+    s = out_ob.nakan_mograph
+    fo = s.fill_object
+    if fo is None or fo == out_ob:
+        return np.zeros((0, 3)), None, None
+    ev = fo.evaluated_get(depsgraph)
+    try:
+        me = ev.to_mesh()
+    except RuntimeError:
+        return np.zeros((0, 3)), None, None
+    try:
+        me.calc_loop_triangles()
+        nv = len(me.vertices); nt = len(me.loop_triangles)
+        V = np.empty(nv * 3); me.vertices.foreach_get("co", V); V = V.reshape(-1, 3)
+        T = np.empty(nt * 3, np.int64); me.loop_triangles.foreach_get("vertices", T); T = T.reshape(-1, 3)
+    finally:
+        ev.to_mesh_clear()
+    sig = (nv, nt, float(V.sum()) if nv else 0.0, float((V * V).sum()) if nv else 0.0)
+    loc, rotm, sc = fo.matrix_world.decompose()
+    R = np.array(rotm.to_matrix())
+    t = np.asarray(loc)
+    key = _fill_key(s, fo, sig, sc)
+    hit = _fill_cache.get(out_ob.name)
+    if hit is not None and hit[0] == key:
+        P = hit[1]
+    else:
+        W = np.array(fo.matrix_world)
+        Vw = V @ W[:3, :3].T + W[:3, 3]
+        Vf = (Vw - t) @ R                       # no referencial do Fill Object, em metros
+        P, _sp = _fill.fill_points(Vf, T, fill_step(s), s.fill_stagger)
+        if len(P) and s.fill_shell > 0.0:
+            bvh = BVHTree.FromPolygons([tuple(v) for v in Vf], [tuple(tr) for tr in T], all_triangles=True)
+            keep = np.zeros(len(P), bool)
+            sh = float(s.fill_shell)
+            for i, p in enumerate(P):
+                hitp = bvh.find_nearest(p, sh)
+                keep[i] = hitp[0] is not None
+            P = P[keep]
+        _fill_cache[out_ob.name] = (key, P)
+    Pw = P @ R.T + t
+    Oi = np.array(out_ob.matrix_world.inverted())
+    pos = Pw @ Oi[:3, :3].T + Oi[:3, 3]
+    from mathutils import Euler
+    own = Euler(tuple(s.fill_rotation), "XYZ").to_matrix()          # rotação de cada clone (Rotation)
+    q = (out_ob.matrix_world.inverted().to_3x3() @ rotm.to_matrix() @ own).to_quaternion().normalized()
+    rot = np.tile(np.array([q.w, q.x, q.y, q.z]), (len(pos), 1))
+    scl = np.tile(np.asarray(s.fill_scale, dtype=np.float64), (len(pos), 1))
+    return pos, rot, scl
+
+
+def fill_watched(s):
+    return {s.fill_object.name} if (s.source_type == "POINTS" and getattr(s, "clone_layout", "") == "VOLUME"
+                                    and s.fill_object is not None) else set()
+
+
 def _clones_from_points(out_ob, depsgraph):
     from .engine.quat import quat_to_matrix
     s = out_ob.nakan_mograph
     src = s.source_object
     coll = s.pieces_collection
     targets = clone_targets(s)
-    lay = layout_points(s) if s.clone_layout != "POINTS" else None
+    if s.clone_layout == "VOLUME":
+        lay = fill_layout(out_ob, depsgraph)
+    else:
+        lay = layout_points(s) if s.clone_layout != "POINTS" else None
     if lay is not None:
         data = (lay[0], lay[1], lay[2], None, None, None)
         read_points.last_attrs = {}
@@ -643,6 +720,13 @@ def _clones_from_points(out_ob, depsgraph):
         choice = np.arange(n) % nt
     elif s.variant == "ATTRIBUTE" and idx is not None:
         choice = np.mod(idx, nt)
+    elif s.variant == "SORT":
+        # faixas ao longo do eixo: o 1º objeto numa ponta, o último na outra
+        ax = getattr(s, "sort_axis", "Z")
+        v = np.asarray(pos, dtype=np.float64)[:, "XYZ".index(ax[-1])] * (-1.0 if ax.startswith("-") else 1.0)
+        lo, hi = (float(v.min()), float(v.max())) if n else (0.0, 0.0)
+        t = (v - lo) / (hi - lo) if hi > lo + 1e-12 else np.zeros(n)
+        choice = np.minimum((t * nt).astype(np.int64), nt - 1)
     else:
         choice = np.random.default_rng([int(s.variant_seed) & 0xFFFFFFFF, 7]).integers(0, nt, n)
     trank = np.array([rank[o.name] for o in targets])
@@ -779,12 +863,20 @@ def _clones_from_vertices(out_ob, depsgraph):
     except RuntimeError:
         me = None
     try:
-        if me is None or not len(me.vertices):
-            return Clones(np.zeros((0, 3)), np.zeros(0)), [dot.name]
-        co = _co(me)
-        attrs = read_attrs(me.attributes, len(co), domain="POINT")
+        if me is not None and len(me.vertices):
+            co = _co(me)
+            attrs = read_attrs(me.attributes, len(co), domain="POINT")
+        else:
+            co = None
     finally:
         ev.to_mesh_clear()
+    if co is None:
+        # sem malha: os pontos de uma nuvem de pontos (Geometry Nodes) ou de curvas
+        data = read_points(src, depsgraph)
+        if data is None:
+            return Clones(np.zeros((0, 3)), np.zeros(0)), [dot.name]
+        co = data[0]
+        attrs = dict(read_points.last_attrs)
     M = np.array(out_ob.matrix_world.inverted() @ src.matrix_world)
     P = co @ M[:3, :3].T + M[:3, 3]
     n = len(P)
@@ -837,7 +929,14 @@ def build_clones(out_ob, depsgraph):
     if is_curve_source(s):
         return _clones_from_curve(out_ob, depsgraph)
     if is_vertex_source(s):
-        return _clones_from_vertices(out_ob, depsgraph)
+        if not read_instances(s.source_object, depsgraph):
+            return _clones_from_vertices(out_ob, depsgraph)
+        # a fonte passou a sair com instâncias (ex.: Instance on Points no GN): vira clone por instância
+        pc = s.pieces_collection
+        del pc["nmg_vertices"]
+        dot = curve_dot_object()
+        if dot.name in pc.objects:
+            pc.objects.unlink(dot)
     if s.source_type == "OBJECT" and s.source_object is not None:
         items = read_instances(s.source_object, depsgraph)
         if items:

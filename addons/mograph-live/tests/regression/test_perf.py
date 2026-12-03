@@ -41,4 +41,4 @@ for f in range(4, 34):
 pr.disable()
 print("frame_set ms: mean %.1f max %.1f" % (np.mean(T) * 1000, np.max(T) * 1000))
 print("write_live ms", round(runtime.rt(out).stats["write_seconds"] * 1000, 1))
-pstats.Stats(pr).sort_stats("cumulative").print_stats(28)
+pstats.Stats(pr).sort_stats(sys.argv[-2] if len(sys.argv)>2 else "cumulative").print_stats(30)

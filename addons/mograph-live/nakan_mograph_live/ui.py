@@ -63,6 +63,13 @@ def draw_clone_settings(layout, st):
         elif L == "HONEYCOMB":
             c.prop(st, "hex_count"); c.prop(st, "hex_spacing")
             c.row(align=True).prop(st, "hex_plane", expand=True)
+        elif L == "VOLUME":
+            c.prop(st, "fill_object", text="")
+            c.prop(st, "fill_spacing")
+            r = c.row(align=True); r.prop(st, "fill_stagger", toggle=True); r.prop(st, "fill_shell")
+            c = layout.column(align=True)
+            c.prop(st, "fill_rotation")
+            c.prop(st, "fill_scale")
     layout.row().prop(st, "clone_mode", expand=True)
     layout.prop(st, "clone_object" if st.clone_mode == "OBJECT" else "clone_collection", text="")
     if st.clone_mode == "COLLECTION":
@@ -70,6 +77,8 @@ def draw_clone_settings(layout, st):
         row.prop(st, "variant", text="")
         if st.variant == "RANDOM":
             row.prop(st, "variant_seed")
+        elif st.variant == "SORT" and hasattr(st, "sort_axis"):
+            row.prop(st, "sort_axis", text="")
     if getattr(st, "clone_layout", "POINTS") == "POINTS":
         layout.prop(st, "align_normal")
 
@@ -109,16 +118,23 @@ def draw_falloffs(layout, owner, target):
     box = layout.box()
     row = box.row(align=True)
     row.label(text="Falloff", icon="MOD_WARP")
+    if hasattr(owner, "falloff_follow") and target in ("EFFECTOR", "DYN"):
+        row.prop(owner, "falloff_follow", text="", icon="TRACKING" if owner.falloff_follow else "TRACKING_BACKWARDS",
+                 emboss=False)
     row.operator_menu_enum("nakan_mograph.falloff_add", "shape", text="", icon="ADD").target = target
     for i, f in enumerate(owner.falloffs):
-        col = box.column(align=True)
-        r = col.row(align=True)
+        # cada falloff é um painel recolhível (o estado fica no próprio falloff)
+        header, body = box.panel_prop(f, "show_expanded")
+        r = header.row(align=True)
         r.prop(f, "enabled", text="")
         r.prop(f, "shape", text="")
         if i > 0:
             r.prop(f, "blend", text="")
         op = r.operator("nakan_mograph.falloff_remove", text="", icon="X")
         op.target = target; op.index = i
+        if body is None:
+            continue
+        col = body.column(align=True)
         temporal = f.shape in {"FREEZE", "DECAY"}
         if f.shape == "GEOMETRY":
             col.prop(f, "empty", text="", icon="MESH_MONKEY")
@@ -172,6 +188,9 @@ def draw_falloffs(layout, owner, target):
                 col.prop(f, "cascade_offset", slider=True)
                 col.prop(f, "cascade_width", slider=True)
                 col.prop(f, "cascade_ease", slider=True)
+                col.row(align=True).prop(f, "cascade_order", expand=True)
+                if f.cascade_order == "RANDOM":
+                    col.prop(f, "noise_seed")
                 rr = col.row(align=True)
                 rr.prop(f, "cascade_shift"); rr.prop(f, "cascade_reverse", toggle=True)
                 rr.prop(f, "invert", toggle=True)
@@ -283,6 +302,8 @@ def draw_effector(layout, e):
         row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Color")
     elif e.kind == "INHERIT":
         c.row().prop(e, "inherit_mode", expand=True)
+        if e.inherit_mode == "OBJECT":
+            c.row().prop(e, "inherit_match", expand=True)
         if e.inherit_mode == "CHANNEL":
             c.prop(e, "inherit_channel")
             from . import runtime as _rtm
@@ -432,30 +453,50 @@ class NMG_PT_main(bpy.types.Panel):
                 info2 += (" · " if info2 else "") + f"pre-roll {st['preroll']} frames"
             push = st.get("push")
             if push is not None and push.iterations_done:
-                if push.budget_hit:
+                if getattr(push, "too_dense", False):
+                    info2 += (" · " if info2 else "") + "Push Apart off: Distance too big for these clones"
+                elif push.budget_hit:
                     info2 += (" · " if info2 else "") + "Push cut short (time limit)"
                 elif not push.converged:
                     info2 += (" · " if info2 else "") + f"{push.remaining_pairs} overlaps"
             if info2:
                 col.label(text=info2)
+        # cada seção no seu quadro (contorno do tema), todas iguais
+        for sec in SECTIONS:
+            draw_section(layout.box(), context, sec)
 
 
+def draw_section(layout, context, sec, idname=None):
+    """Uma seção recolhível (layout panel) com o cabeçalho do jeito dos antigos sub-painéis."""
+    header, body = layout.panel(idname or sec.idname, default_closed=sec.default_closed)
+    row = header.row(align=True)
+    inst = sec(row)
+    if hasattr(sec, "draw_header"):
+        inst.draw_header(context)
+    else:
+        row.label(text=sec.label)
+    if hasattr(sec, "draw_header_preset"):
+        sub = header.row(align=True)
+        sub.alignment = "RIGHT"
+        inst.layout = sub
+        inst.draw_header_preset(context)
+    if body is not None:
+        inst.layout = body
+        inst.draw(context)
+
+
+# Seções dentro do painel principal (layout panels): a ordem é a do código, sempre.
+# Sub-painéis de verdade guardam a ordem no .blend e voltavam embaralhados a cada arquivo.
 class _Sub:
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "UI"
-    bl_category = CATEGORY
-    bl_parent_id = "NMG_PT_main"
+    default_closed = False
 
-    @classmethod
-    def poll(cls, context):
-        return active_output(context) is not None
+    def __init__(self, layout):
+        self.layout = layout
 
 
-class NMG_PT_generator(_Sub, bpy.types.Panel):
-    bl_idname = "NMG_PT_generator"
-    bl_label = "Generator"
-    bl_order = 1
-    bl_options = {"DEFAULT_CLOSED"}
+class Sec_generator(_Sub):
+    idname = "nmg_sec_generator"
+    label = "Generator"
 
     def draw_header_preset(self, context):
         s = active_output(context).nakan_mograph
@@ -496,14 +537,11 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
                     layout.operator("nakan_mograph.add_marker", icon="NODETREE")
         if s.source_type == "POINTS":
             draw_clone_settings(layout, s)
-            layout.operator("nakan_mograph.add_generator", text="Back to Vertices (Deform)",
-                            icon="VERTEXSEL").kind = "VERTICES"
+            back_coll = s.source_object is None and s.source_collection is not None
+            layout.operator("nakan_mograph.add_generator",
+                            text="Back to Collection" if back_coll else "Back to Vertices (Deform)",
+                            icon="OUTLINER_COLLECTION" if back_coll else "VERTEXSEL").kind = "VERTICES"
         from . import source as _src
-        if _src.is_vertex_source(s):
-            row = layout.row(align=True)
-            row.operator("nakan_mograph.add_generator", text="Fracture", icon="MOD_EXPLODE").kind = "FRACTURE"
-            row.operator("nakan_mograph.add_generator", text="Cloner", icon="MOD_PARTICLE_INSTANCE").kind = "CLONER"
-            row.operator("nakan_mograph.add_generator", text="Parts", icon="MESH_ICOSPHERE").kind = "PARTS"
         if _src.is_curve_source(s):
             layout.prop(s, "curve_points")
         if s.source_type == "TEXT":
@@ -531,12 +569,13 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
             draw_fracture(layout, s.fracture, live_target=True)
             if s.get("nmg_open_mesh") and s.fracture.engine == "NATIVE" and not s.fracture.watertight:
                 layout.label(text="Open mesh: needs Watertight", icon="ERROR")
+        # curvas geradas a partir dos clones (objetos à parte, mas fazem parte do Generator)
+        draw_section(layout, context, Sec_generators)
 
 
-class NMG_PT_effectors(_Sub, bpy.types.Panel):
-    bl_idname = "NMG_PT_effectors"
-    bl_label = "Effectors"
-    bl_order = 2
+class Sec_effectors(_Sub):
+    idname = "nmg_sec_effectors"
+    label = "Effectors"
 
     def draw_header_preset(self, context):
         s = active_output(context).nakan_mograph
@@ -565,20 +604,81 @@ class NMG_PT_effectors(_Sub, bpy.types.Panel):
 _GEN_CONTROLS = {
     "TRACER": (("End", "Start"), ("Smooth", "Closed")),
     "MOSPLINE": (("End", "Start"), ("Length", "Curl"), ("Weight Attribute",)),
+    "TRAIL": (),
 }
-_TUBE_CONTROLS = (("Scale", "Profile Resolution"), ("Tip Radius", "Taper Shape"), ("Twist", "Rotation"),
-                  ("Caps", "Shade Smooth"))
+_GEN_OPTIONAL = {"TRACER": (("Round Corners", "Resolution"),), "MOSPLINE": (), "TRAIL": ()}
+_GEN_ICONS = {"TRACER": "CURVE_BEZCURVE", "MOSPLINE": "CURVE_PATH", "TRAIL": "MOD_DYNAMICPAINT"}
+
+# Tube: os painéis do teu 'Curve to hair shape', como no modificador. Cada painel com um liga/desliga do mesmo
+# nome mostra o liga/desliga no cabeçalho; entradas que só valem num modo aparecem só nesse modo.
+_TUBE_ONLY_IF = {
+    "Profile Input": ("Profile Mode", "Custom"),
+    "Profile Object": ("Profile Mode", "Custom"),
+    "Caps Input": ("Caps Type", "Custom"),
+    "Caps Start": ("Caps Type", "Custom"),
+    "Caps End": ("Caps Type", "Custom"),
+    "Caps Resolution": ("Caps Type", "Round"),
+    "Caps Merge Distance": ("Caps Merge", True),
+    "Resample Count": ("Resample Mode", "Count"),
+    "Resample Length": ("Resample Mode", "Length"),
+    "UV Map Name": ("UV Map", True),
+    "UV Map Parameter U": ("UV Map", True),
+    "UV Map Parameter V": ("UV Map", True),
+    "Consider Curve Radius": ("UV Map", True),
+}
 
 
-class NMG_PT_generators(_Sub, bpy.types.Panel):
-    bl_idname = "NMG_PT_generators"
-    bl_label = "Tracer and MoSpline"
-    bl_order = 3
+def _tube_inputs(m):
+    """Entradas do tubo no modificador: (solto, [(painel, [(nome, valor)])]), na ordem do node group."""
+    loose, panels = [], []
+    for it in m.node_group.interface.items_tree:
+        if getattr(it, "item_type", "") != "SOCKET" or it.in_out != "INPUT":
+            continue
+        par = getattr(it, "parent", None)
+        pname = par.name if par is not None and getattr(par, "item_type", "") == "PANEL" else ""
+        if not pname.startswith("Tube"):
+            continue
+        try:
+            v = getattr(m.properties.inputs, it.identifier)
+        except Exception:
+            continue
+        if pname == "Tube":
+            loose.append((it.name, v))
+            continue
+        pname = pname[len("Tube: "):]
+        if not panels or panels[-1][0] != pname:
+            panels.append((pname, []))
+        panels[-1][1].append((it.name, v))
+    return loose, panels
 
-    def draw_header_preset(self, context):
-        row = self.layout.row(align=True)
-        row.operator("nakan_mograph.add_tracer", text="", icon="CURVE_BEZCURVE")
-        row.operator("nakan_mograph.add_mospline", text="", icon="CURVE_PATH")
+
+def draw_tube(layout, gob, m):
+    loose, panels = _tube_inputs(m)
+    vals = {nm: v.value for _, items in panels for nm, v in items}
+    col = layout.column(align=True)
+    for nm, v in loose:
+        col.prop(v, "value", text=nm)
+    for pname, items in panels:
+        header, body = layout.panel(f"nmg_tube_{gob.name}_{pname}", default_closed=True)
+        toggle = next((v for nm, v in items if nm == pname and isinstance(v.value, bool)), None)
+        if toggle is not None:
+            header.prop(toggle, "value", text="")
+        header.label(text=pname)
+        if body is None or (toggle is not None and not toggle.value):
+            continue
+        c = body.column(align=True)
+        for nm, v in items:
+            if toggle is not None and nm == pname:
+                continue
+            cond = _TUBE_ONLY_IF.get(nm)
+            if cond is not None and cond[0] in vals and vals[cond[0]] != cond[1]:
+                continue
+            c.prop(v, "value", text=nm)
+
+
+class Sec_generators(_Sub):
+    idname = "nmg_sec_generators"
+    label = "Curves"
 
     def draw(self, context):
         from . import marker
@@ -589,24 +689,24 @@ class NMG_PT_generators(_Sub, bpy.types.Panel):
             row = layout.row(align=True)
             row.operator("nakan_mograph.add_tracer", text="Tracer", icon="CURVE_BEZCURVE")
             row.operator("nakan_mograph.add_mospline", text="MoSpline", icon="CURVE_PATH")
+            row.operator("nakan_mograph.add_trail", text="Trail", icon="MOD_DYNAMICPAINT")
             return
         for gob, kind, m in gens:
             box = layout.box()
             row = box.row(align=True)
             row.prop(m, "show_viewport", text="", emboss=False)
             row.prop(m, "show_render", text="", emboss=False)
-            row.label(text=gob.name, icon="CURVE_BEZCURVE" if kind == "TRACER" else "CURVE_PATH")
+            row.label(text=gob.name, icon=_GEN_ICONS[kind])
             row.operator("nakan_mograph.generator_select", text="", icon="RESTRICT_SELECT_OFF", emboss=False).name = gob.name
             row.operator("nakan_mograph.generator_remove", text="", icon="X", emboss=False).name = gob.name
             col = box.column(align=True)
             missing = False
-            rows = list(_GEN_CONTROLS[kind])
-            tube = marker.mod_input(m, "Tube")
-            if tube is not None:
-                rows.append(("Tube",))
-                if tube.value:
-                    rows += list(_TUBE_CONTROLS)
-            for names in rows:
+            if kind == "TRAIL":
+                r = col.row(align=True)
+                if not ob.nakan_mograph.trail_full:
+                    r.prop(ob.nakan_mograph, "trail_frames", text="Trail Frames")
+                r.prop(ob.nakan_mograph, "trail_full", toggle=True)
+            for names in _GEN_CONTROLS[kind]:
                 r = col.row(align=True)
                 for nm in names:
                     v = marker.mod_input(m, nm)
@@ -614,18 +714,29 @@ class NMG_PT_generators(_Sub, bpy.types.Panel):
                         missing = True
                         continue
                     r.prop(v, "value", text=nm)
+            for names in _GEN_OPTIONAL[kind]:
+                vs = [(nm, marker.mod_input(m, nm)) for nm in names]
+                if any(v is not None for _, v in vs):
+                    r = col.row(align=True)
+                    for nm, v in vs:
+                        if v is not None:
+                            r.prop(v, "value", text=nm)
             if missing:
                 box.label(text="Old version: recreate it", icon="ERROR")
+            tube = marker.mod_input(m, "Tube")
+            if tube is not None:
+                box.prop(tube, "value", text="Tube")
+                if tube.value:
+                    draw_tube(box, gob, m)
 
 
-class NMG_PT_dynamics(_Sub, bpy.types.Panel):
-    bl_idname = "NMG_PT_dynamics"
-    bl_label = "Dynamics"
-    bl_order = 4
-    bl_options = {"DEFAULT_CLOSED"}
+class Sec_dynamics(_Sub):
+    idname = "nmg_sec_dynamics"
+    label = "Dynamics"
+    default_closed = True
 
     def draw_header(self, context):
-        self.layout.prop(active_output(context).nakan_mograph.dynamics, "enabled", text="")
+        self.layout.prop(active_output(context).nakan_mograph.dynamics, "enabled", text=self.label)
 
     def draw(self, context):
         ob = active_output(context)
@@ -653,10 +764,9 @@ class NMG_PT_dynamics(_Sub, bpy.types.Panel):
         adv.prop(d, "drag"); adv.prop(d, "substeps"); adv.prop(d, "collide_iterations"); adv.prop(d, "sleep_speed")
 
 
-class NMG_PT_bake(_Sub, bpy.types.Panel):
-    bl_idname = "NMG_PT_bake"
-    bl_label = "Bake"
-    bl_order = 5
+class Sec_bake(_Sub):
+    idname = "nmg_sec_bake"
+    label = "Bake"
 
     def draw(self, context):
         s = active_output(context).nakan_mograph
@@ -671,11 +781,10 @@ class NMG_PT_bake(_Sub, bpy.types.Panel):
         row.operator("nakan_mograph.clear_bake", icon="TRASH")
 
 
-class NMG_PT_output(_Sub, bpy.types.Panel):
-    bl_idname = "NMG_PT_output"
-    bl_label = "Output and Utilities"
-    bl_order = 6
-    bl_options = {"DEFAULT_CLOSED"}
+class Sec_output(_Sub):
+    idname = "nmg_sec_output"
+    label = "Output and Utilities"
+    default_closed = True
 
     def draw(self, context):
         s = active_output(context).nakan_mograph
@@ -689,6 +798,8 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         col.label(text="Viewport Display", icon="RESTRICT_VIEW_OFF")
         col.row(align=True).prop(s, "display_mode", expand=True)
         col.prop(s, "display_percent", slider=True)
+        col.prop(s, "show_weights", text="Weight Dots", toggle=True,
+                 icon="HIDE_OFF" if s.show_weights else "HIDE_ON")
         col = layout.column(align=True)
         col.operator("nakan_mograph.refresh_source", icon="FILE_REFRESH")
         col.operator("nakan_mograph.toggle_original",
@@ -697,8 +808,9 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         col.operator("nakan_mograph.realize", icon="OUTLINER_OB_GROUP_INSTANCE")
 
 
-classes = (NMG_PT_main, NMG_PT_generator, NMG_PT_effectors, NMG_PT_generators, NMG_PT_dynamics, NMG_PT_bake,
-           NMG_PT_output)
+SECTIONS = (Sec_generator, Sec_effectors, Sec_dynamics, Sec_bake, Sec_output)
+
+classes = (NMG_PT_main,)
 
 
 def register():

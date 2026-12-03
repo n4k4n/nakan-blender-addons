@@ -14,7 +14,7 @@ renderiza no farm sem precisar do addon instalado nos workers.
 import bpy
 import numpy as np
 
-TREE_NAME = ".MoGraph Clones Output v10"     # o ponto esconde o grupo do menu Add
+TREE_NAME = ".MoGraph Clones Output v11"     # o ponto esconde o grupo do menu Add
 MOD_NAME = "MoGraph Output (automatic)"
 
 
@@ -40,7 +40,10 @@ def _display_refs(N, L, gi, pieces, ind, math, sample, base0, count):
     Display Percent: mostra só essa porcentagem dos clones (os outros ficam vazios)."""
     x0, y0 = -200, -1300
     isv = N.new("GeometryNodeIsViewport"); isv.location = (x0, y0)
-    mode = math("MULTIPLY", isv.outputs[0], gi.outputs["Display"], (x0 + 150, y0))
+    mode_raw = math("MULTIPLY", isv.outputs[0], gi.outputs["Display"], (x0 + 150, y0))
+    # Deform: as instâncias são um vértice invisível por clone (Read Clones/Tracer leem por elas);
+    # quem obedece o Display é a malha deformada, então aqui fica sempre no modo 0
+    mode = math("MULTIPLY", mode_raw, math("SUBTRACT", 1.0, gi.outputs["Deform"], (x0, y0 + 150)), (x0 + 150, y0 + 150))
     pct = math("SUBTRACT", 100.0, math("MULTIPLY", isv.outputs[0],
                                        math("SUBTRACT", 100.0, gi.outputs["Display Percent"], (x0 + 150, y0 - 300)),
                                        (x0 + 300, y0 - 300)), (x0 + 450, y0 - 300))
@@ -114,7 +117,7 @@ def _display_refs(N, L, gi, pieces, ind, math, sample, base0, count):
     vis = math("SUBTRACT", 1.0, math("GREATER_THAN", [o for o in rv.outputs if o.enabled][0], pct,
                                      (x0 + 600, y0 + 450)), (x0 + 750, y0 + 350))
     fin_idx = math("MULTIPLY", vis, math("ADD", ism.outputs[0], 1.0, (x0 + 750, y0 + 150)), (x0 + 900, y0 + 250))
-    return jn.outputs[0], fin_idx, mode
+    return jn.outputs[0], fin_idx, mode, mode_raw, pct
 
 
 def _build_tree():
@@ -234,7 +237,7 @@ def _build_tree():
     ci.inputs["Separate Children"].default_value = True
     ci.inputs["Reset Children"].default_value = True
 
-    refs, ref_index, disp_mode = _display_refs(N, L, gi, ci.outputs[0], ind, math, sample, base0, count)
+    refs, ref_index, disp_mode, disp_mode_raw, disp_pct = _display_refs(N, L, gi, ci.outputs[0], ind, math, sample, base0, count)
     iop = N.new("GeometryNodeInstanceOnPoints"); iop.location = (700, 0)
     L.new(pts.outputs[0], iop.inputs["Points"])
     L.new(refs, iop.inputs["Instance"])
@@ -313,8 +316,39 @@ def _build_tree():
     dsp = N.new("GeometryNodeSetPosition"); dsp.location = (1700, 750)
     L.new(dsep.outputs["Mesh"], dsp.inputs["Geometry"]); L.new(pos, dsp.inputs["Position"])
     dcol = store(dsp.outputs[0], "FLOAT_COLOR", "POINT", "color", col, (1850, 750))
-    dsw = N.new("GeometryNodeSwitch"); dsw.input_type = "GEOMETRY"; dsw.location = (2000, 700)
-    L.new(gi.outputs["Deform"], dsw.inputs["Switch"]); L.new(dcol, dsw.inputs["True"])
+    # Viewport Display no Deform: Full = a malha, Box = a caixa da malha deformada,
+    # Points = só os vértices (com o Show %)
+    dbb = N.new("GeometryNodeBoundBox"); dbb.location = (1850, 900)
+    L.new(dcol, dbb.inputs[0])
+    dm2p = N.new("GeometryNodeMeshToPoints"); dm2p.location = (1850, 1050)
+    L.new(dcol, dm2p.inputs[0])
+    dmax = N.new("ShaderNodeVectorMath"); dmax.operation = "LENGTH"; dmax.location = (1700, 1150)
+    dsub = N.new("ShaderNodeVectorMath"); dsub.operation = "SUBTRACT"; dsub.location = (1550, 1150)
+    L.new(dbb.outputs["Max"], dsub.inputs[0]); L.new(dbb.outputs["Min"], dsub.inputs[1])
+    L.new(dsub.outputs[0], dmax.inputs[0])
+    vcount = N.new("GeometryNodeAttributeDomainSize"); vcount.location = (1550, 1300)
+    L.new(dcol, vcount.inputs[0])
+    # raio do ponto: ~1,5% da diagonal, menor quando há muitos vértices
+    rad = math("DIVIDE", math("MULTIPLY", dmax.outputs["Value"], 0.06, (1700, 1300)),
+               math("POWER", math("MAXIMUM", vcount.outputs["Point Count"], 1.0, (1700, 1450)), 0.33, (1850, 1450)),
+               (1850, 1300))
+    L.new(rad, dm2p.inputs["Radius"])
+    drv = N.new("FunctionNodeRandomValue"); drv.data_type = "FLOAT"; drv.location = (1850, 1200)
+    drv.inputs["Seed"].default_value = 7919
+    fl = [sk for sk in drv.inputs if sk.enabled and sk.type == "VALUE" and sk.name in ("Min", "Max")]
+    fl[0].default_value = 0.0; fl[1].default_value = 100.0
+    ddel = N.new("GeometryNodeDeleteGeometry"); ddel.domain = "POINT"; ddel.location = (2000, 1050)
+    L.new(dm2p.outputs[0], ddel.inputs["Geometry"])
+    L.new(math("GREATER_THAN", [o for o in drv.outputs if o.enabled][0], disp_pct, (2000, 1200)),
+          ddel.inputs["Selection"])
+    dis = N.new("GeometryNodeIndexSwitch"); dis.data_type = "GEOMETRY"; dis.location = (2150, 850)
+    while len([sk for sk in dis.inputs if sk.name != "Index" and sk.bl_idname != "NodeSocketVirtual"]) < 3:
+        dis.index_switch_items.new()
+    dits = [sk for sk in dis.inputs if sk.name != "Index" and sk.bl_idname != "NodeSocketVirtual"]
+    L.new(disp_mode_raw, dis.inputs["Index"])
+    L.new(dcol, dits[0]); L.new(dbb.outputs["Bounding Box"], dits[1]); L.new(ddel.outputs[0], dits[2])
+    dsw = N.new("GeometryNodeSwitch"); dsw.input_type = "GEOMETRY"; dsw.location = (2300, 700)
+    L.new(gi.outputs["Deform"], dsw.inputs["Switch"]); L.new(dis.outputs[0], dsw.inputs["True"])
     L.new(dsw.outputs[0], jn.inputs[0])
     # rastros: uma curva por clone com as posições dos últimos frames (do bake, ou do histórico ao vivo)
     H = math("MINIMUM", gi.outputs["Trail Frames"], f0, (1200, 1400))
@@ -571,5 +605,6 @@ def create_output_object(name, pieces_coll, collection, matrix):
     s.live_mesh = me
     s.pieces_collection = pieces_coll
     s.push_apart.enabled = False      # o Push Apart agora é um effector da pilha
+    s.dynamics.falloff_follow = True  # objetos novos: o falloff da dinâmica mede onde o clone está
     s["nmg_v"] = 10
     return ob

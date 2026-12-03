@@ -84,6 +84,8 @@ class NMG_OT_generate(bpy.types.Operator):
                     vert_src = me_ is not None and len(me_.vertices) > 0
                 finally:
                     ev.to_mesh_clear()
+                # Geometry Nodes que saem só com pontos (nuvem de pontos): cada ponto é um clone
+                vert_src = vert_src or source.read_points(src, dg) is not None
             if vert_src:
                 # mesh: cada vértice é um clone e os effectors deformam a malha (partes soltas: Generators > Parts)
                 pcoll = bpy.data.collections.new(f"NMG_{name}_pieces")
@@ -615,7 +617,14 @@ def detect_source(ob, depsgraph):
     if ob.type == "CURVE":
         return "OBJECT", "Clone Along Curve"
     if ob.type == "MESH":
-        return "OBJECT", "Deform Vertices"
+        ev = ob.evaluated_get(depsgraph)
+        try:
+            gs = bpy.types.GeometrySet.from_evaluated_object(ev)
+            only_points = (gs.mesh is None or not len(gs.mesh.vertices)) and gs.pointcloud is not None \
+                and len(gs.pointcloud.points) > 0
+        except Exception:
+            only_points = False
+        return "OBJECT", "Clone Each Point" if only_points else "Deform Vertices"
     return "OBJECT", "Clone Object"
 
 
@@ -624,7 +633,7 @@ class NMG_OT_apply(bpy.types.Operator):
     bl_label = "Apply"
     bl_description = ("Turns the active object into a MoGraph, choosing the source by itself: Geometry Nodes instances, "
                       "a text (letters), a curve (points along it) or a mesh (its vertices: the effectors deform it). "
-                      "Fracture, Cloner, Parts, Tracer and MoSpline are added after, in Generators")
+                      "Fracture, Cloner, Parts, Tracer, MoSpline and Trail are added after, in Generators")
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -693,6 +702,8 @@ GENERATORS = [
     ("PARTS", "Parts", "One clone per loose part of the source mesh", "MESH_ICOSPHERE", 5),
     ("TRACER", "Tracer", "A line through the clones (separate object)", "CURVE_BEZCURVE", 3),
     ("MOSPLINE", "MoSpline", "Curves growing out of each clone (separate object)", "CURVE_PATH", 4),
+    ("TRAIL", "Trail", "A motion trail behind each clone: every move leaves a curve (separate object)",
+     "MOD_DYNAMICPAINT", 6),
 ]
 
 
@@ -748,6 +759,8 @@ class NMG_OT_add_generator(bpy.types.Operator):
             return bpy.ops.nakan_mograph.add_tracer()
         if self.kind == "MOSPLINE":
             return bpy.ops.nakan_mograph.add_mospline()
+        if self.kind == "TRAIL":
+            return bpy.ops.nakan_mograph.add_trail()
         src = s.source_object
         if self.kind == "FRACTURE":
             if src is None or src.type != "MESH":
@@ -775,18 +788,29 @@ class NMG_OT_add_generator(bpy.types.Operator):
                 self.report({"INFO"}, f"{len(pc.objects)} pieces · {dt or 0:.2f} s · settings in Generator")
             return {"FINISHED"}
         if self.kind == "CLONER":
-            if src is None:
+            # MoGraph de uma collection: o Cloner clona os objetos dela (Random, Sequence…)
+            coll = s.source_collection if (src is None and s.source_type == "COLLECTION") else None
+            if src is None and coll is None:
+                self.report({"ERROR"}, "Needs a source object or collection")
                 return {"CANCELLED"}
             _set_pieces(ob, None)
             s.source_type = "POINTS"
-            s.clone_mode = "OBJECT"
-            s.clone_object = src
+            if coll is not None:
+                s.clone_mode = "COLLECTION"
+                s.clone_collection = coll
+                objs = [o for o in coll.all_objects if source.is_clonable(o)]
+                dims = (tuple(max(o.dimensions[i] for o in objs) for i in range(3)) if objs else (1.0, 1.0, 1.0))
+            else:
+                s.clone_mode = "OBJECT"
+                s.clone_object = src
+                dims = tuple(src.dimensions)
             s.clone_layout = "LINEAR"
-            d = max(src.dimensions) if max(src.dimensions) > 1e-6 else 1.0
+            d = max(dims) if max(dims) > 1e-6 else 1.0
             s.lin_offset = (d * 1.2, 0.0, 0.0)
             s.grid_spacing = (d * 1.2,) * 3
             s.hex_spacing = d * 1.2
             s.rad_radius = d * 2.0
+            s.fill_spacing = tuple(max(v, 1e-3) for v in dims)   # Volume: clones encostados (o maior objeto)
         elif self.kind == "PARTS":
             if src is None or src.type != "MESH":
                 self.report({"ERROR"}, "Needs a mesh source")
@@ -800,6 +824,18 @@ class NMG_OT_add_generator(bpy.types.Operator):
             pc = _set_pieces(ob, "nmg_parts")
             source.build_piece_collection(ob.name, pieces, ob.matrix_world.copy(), coll=pc)
             self.report({"INFO"}, f"{len(pieces)} parts")
+        elif self.kind == "VERTICES" and src is None and s.source_collection is not None:
+            # veio de uma collection: volta a ser um clone por objeto da collection
+            old = s.pieces_collection
+            if old is not None:
+                old.name = old.name + ".old"
+            pc = source.link_collection_objects(ob.name, s.source_collection)
+            s.pieces_collection = pc
+            from . import output
+            output.set_inputs(ob, pieces=pc)
+            if old is not None and old != pc:
+                bpy.data.collections.remove(old)
+            s.source_type = "COLLECTION"
         elif self.kind == "VERTICES":
             if src is None or src.type != "MESH":
                 self.report({"ERROR"}, "Needs a mesh source")

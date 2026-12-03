@@ -69,6 +69,7 @@ class FalloffSpec:
     cascade_width: float = 0.2      # CASCADE/OFFSET: Overlap: 0 = um por vez, 1 = todos juntos
     cascade_shift: int = 0          # CASCADE: a fila começa em outro clone (dá a volta)
     cascade_ease: float = 0.5       # CASCADE/OFFSET: suavidade na saída e na chegada de cada clone
+    cascade_order: str = "ID"       # CASCADE: ID | FALLOFF (peso das camadas acima, maior primeiro) | RANDOM (Seed)
     curve_lut: tuple = ()
     noise_w: float = 0.0            # NOISE: 4ª dimensão (o desenho muda no lugar)           # contorno CURVE: a curva desenhada (amostras 0→1)
     angle: float = 3.14159265       # RADIAL: abertura (radianos)
@@ -160,6 +161,8 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             w = np.clip(a, 0.0, 1.0)
     elif f.shape in ("GEOMETRY", "VERTEX_MAP", "CURVE", "PAINT"):
         v = FIELD_DATA.get(f.tex_key)
+        if callable(v):                          # campo calculado nos pontos pedidos (Object / Volume)
+            v = v(points)
         w = np.asarray(v, dtype=np.float64) if v is not None and len(v) == n else np.zeros(n)
     elif f.shape == "RANDOM":
         w = np.random.default_rng([int(f.noise_seed) & 0xFFFFFFFF, 41]).random(n)
@@ -168,6 +171,14 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
         rank = np.asarray(c.get("index", np.arange(n)), dtype=np.float64)
         if len(rank) != n:
             rank = np.arange(n, dtype=np.float64)
+        if f.cascade_order == "RANDOM":
+            # ordem aleatória fixa pelo Seed (a mesma em todos os frames)
+            perm = np.random.default_rng([int(f.noise_seed) & 0xFFFFFFFF, 53]).permutation(n)
+            rank = np.empty(n); rank[perm] = np.arange(n, dtype=np.float64)
+        elif f.cascade_order == "FALLOFF" and acc is not None and len(acc) == n:
+            # ponto a ponto pelo falloff: mais peso primeiro; empate pela ordem do ID
+            order = np.lexsort((rank, -np.round(np.asarray(acc, dtype=np.float64), 9)))
+            rank = np.empty(n); rank[order] = np.arange(n, dtype=np.float64)
         if f.cascade_reverse:
             rank = (n - 1) - rank
         if f.cascade_shift:
@@ -266,6 +277,9 @@ def combine_state(points, specs, ctx=None, prev=None):
             w = cur + (held - cur) * f.weight
             continue
         v = single(points, f, ctx, w)
+        if f.shape == "CASCADE" and f.cascade_order == "FALLOFF" and w is not None:
+            w = v                       # as camadas acima só deram a ordem
+            continue
         if w is None:
             w = v if f.blend != "SUBTRACT" else 1.0 - v
             continue

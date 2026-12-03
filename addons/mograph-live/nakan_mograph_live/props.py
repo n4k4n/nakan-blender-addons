@@ -42,18 +42,27 @@ def _contour_changed(self, context):
     _changed(self, context)
 
 
+def trail_length(s, scene):
+    """Quantos frames de rastro: Trail Frames, ou o caminho inteiro (Whole Path: do começo da cena)."""
+    if s.trail_full:
+        return max(int(scene.frame_end - scene.frame_start + 1), 1) if scene is not None else 100000
+    return int(s.trail_frames)
+
+
 def _trail_changed(self, context):
     from . import output, runtime
     ob = self.id_data
     if isinstance(ob, bpy.types.Object) and ob.nakan_mograph.is_output:
-        output.set_inputs(ob, trail_frames=int(ob.nakan_mograph.trail_frames))
+        output.set_inputs(ob, trail_frames=trail_length(ob.nakan_mograph, context.scene))
         runtime.mark_dirty(ob, user_edit=False)
 
 
 DISPLAY_MODES = [
-    ("FULL", "Full", "The pieces as they are", "SHADING_SOLID", 0),
-    ("BOX", "Box", "A box the size of each piece (lighter for heavy pieces)", "MESH_CUBE", 1),
-    ("POINTS", "Points", "One dot per clone (the lightest)", "POINTCLOUD_DATA", 2),
+    ("FULL", "Full", "The clones as they are (in Vertices (Deform), the deformed mesh)", "SHADING_SOLID", 0),
+    ("BOX", "Box", "A box the size of each clone, lighter for heavy pieces (in Vertices (Deform), the box "
+     "of the whole mesh). Viewport only", "MESH_CUBE", 1),
+    ("POINTS", "Points", "Only one dot per clone, the lightest (in Vertices (Deform), only the vertices). "
+     "Viewport only", "POINTCLOUD_DATA", 2),
 ]
 
 
@@ -88,6 +97,8 @@ VARIANT_ITEMS = [
     ("RANDOM", "Random", "Random variation per point (with Seed)"),
     ("SEQUENCE", "Sequence", "Variations in order: 0, 1, 2, 0, 1, 2…"),
     ("ATTRIBUTE", "Attribute", "Uses the integer attribute 'instance_index' (or 'piece_index') of the points"),
+    ("SORT", "Sort", "In bands along an axis: the first object of the collection at one end, the last at the "
+     "other (a gradient of objects)"),
 ]
 
 AXIS_ITEMS = [
@@ -217,6 +228,7 @@ class NMG_Falloff(PropertyGroup):
     out_max: FloatProperty(name="Max", default=1.0, update=_changed,
                            description="Output weight where the layer gives 1")
     show_remap: BoolProperty(description="Reshape the weight: contour and output range", name="Remap", default=False)
+    show_expanded: BoolProperty(name="Expanded", default=True, description="Show or hide this falloff's settings")
     geo_mode: EnumProperty(description="Volume: inside the object. Surface: close to its skin, on both sides", name="Mode", update=_changed, items=[
         ("VOLUME", "Volume", "Inside the object = 1; falls to 0 at Distance outside"),
         ("SURFACE", "Surface", "Near the surface = 1, on both sides; falls to 0 at Distance"),
@@ -244,6 +256,14 @@ class NMG_Falloff(PropertyGroup):
                                description="Starts the cascade at another clone; the ones before it go last")
     cascade_ease: FloatProperty(name="Ease", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
                                 description="Smooth start and arrival of each clone (0 = constant speed)")
+    cascade_order: EnumProperty(name="Order", default="ID", update=_changed,
+                                description="Which clone goes first", items=[
+        ("ID", "ID", "In the order of the clone IDs (0, 1, 2…)", "LINENUMBERS_ON", 0),
+        ("FALLOFF", "Falloff", "Point by point by the falloff layers above this one: the clones they reach the "
+         "most go first. Those layers only set the order; the result of this layer is the cascade",
+         "MOD_VERTEX_WEIGHT", 1),
+        ("RANDOM", "Random", "In a random order; Seed picks another order", "RNDCURVE", 2),
+    ])
     cascade_reverse: BoolProperty(name="Last to First", default=False, update=_changed,
                                   description="Reverses the cascade order (the highest ID starts)")
     angle: FloatProperty(name="Angle", default=3.14159265, min=0.0, max=6.28318531, subtype="ANGLE", update=_changed,
@@ -307,6 +327,10 @@ class NMG_Effector(PropertyGroup):
     name: StringProperty(description="Name of the effector (also names its weight attribute in Geometry Nodes: w_<name>)", name="Name", default="Effector")
     kind: EnumProperty(description="What this effector does", name="Type", items=EFFECTOR_KINDS, update=_changed)
     enabled: BoolProperty(description="Turns this effector on or off", name="Enabled", default=True, update=_changed)
+    falloff_follow: BoolProperty(name="Follow Clones", default=False, update=_changed,
+                                 description="On: the falloff measures each clone where it is now, after the "
+                                             "effectors above (like Cinema 4D). Off: where it started, before any "
+                                             "effector. Object and Curve fields always use where it started")
     strength: FloatProperty(description="How much of the effector is applied (0 = off, 1 = full). Animate it for a transition", name="Strength", default=1.0, soft_min=0.0, soft_max=1.0, update=_changed)
     position: FloatVectorProperty(description="How far the clones move on each axis", name="Position", size=3, subtype="TRANSLATION", update=_changed)
     rotation: FloatVectorProperty(description="How much the clones rotate on each axis", name="Rotation", size=3, subtype="EULER", update=_changed)
@@ -327,6 +351,14 @@ class NMG_Effector(PropertyGroup):
                              "spread evenly along it, in order)"),
         ("CHANNEL", "Source Channel", "Instances marked without Main in the same Geometry Nodes tree, on the chosen Channel. Each clone"
                                       " goes to the target with the same ID"),
+    ])
+    inherit_match: EnumProperty(name="Match", default="INDEX", update=_changed,
+                                description="Which place of the target each clone takes", items=[
+        ("INDEX", "Index", "Clone 1 to place 1, clone 2 to place 2… (clones may cross the whole shape on the way)",
+         "LINENUMBERS_ON", 0),
+        ("NEAREST", "Nearest", "Each clone goes to the place in the same relative spot of the target (top to top, "
+                               "left to left), one clone per place when it can: a smooth morph, even with different "
+                               "counts", "SNAP_ON", 1),
     ])
     inherit_channel: IntProperty(name="Channel", default=1, min=0, update=_changed,
                                  description="The Channel of the MoGraph Mark node on the target instances")
@@ -475,6 +507,9 @@ class NMG_PushApartSettings(PropertyGroup):
 class NMG_DynamicsSettings(PropertyGroup):
     enabled: BoolProperty(name="Dynamics", default=False, update=_changed,
                           description="Pieces fall with gravity, bounce on the floor and collide with each other")
+    falloff_follow: BoolProperty(name="Follow Clones", default=False, update=_changed,
+                                 description="On: the falloff measures each clone where the effectors left it. "
+                                             "Off: where it started, before any effector")
     gravity: FloatProperty(name="Gravity", default=9.81, update=_changed,
                            description="Acceleration towards world −Z (m/s²)")
     floor: BoolProperty(description="Clones land on a floor", name="Floor", default=True, update=_changed)
@@ -582,6 +617,21 @@ class NMG_TextSettings(PropertyGroup):
     preset_start: IntProperty(name="Start", default=1, description="Frame where the transition starts")
 
 
+def _fill_scale_changed(self, context):
+    """Cloner > Volume: o Scale muda o tamanho dos clones e o espaçamento juntos; o Distance dos Push
+    Apart acompanha na mesma proporção (senão um Distance pensado para clones grandes explode a forma)."""
+    new = sum(float(v) for v in self.fill_scale) / 3.0
+    old = float(self.get("nmg_prev_fill_scale", 1.0))
+    if old > 1e-4 and new > 1e-4 and abs(new - old) > 1e-9:
+        f = new / old
+        for e in self.effectors:
+            if e.kind == "PUSH_APART" and e.distance > 0.0:
+                e.distance = e.distance * f
+    if new > 1e-4:
+        self["nmg_prev_fill_scale"] = new
+    _source_changed(self, context)
+
+
 class NMG_ObjectSettings(PropertyGroup):
     is_output: BoolProperty(default=False, options={"HIDDEN"})
     source_type: EnumProperty(description="Where the clones come from", name="Source", items=[
@@ -601,6 +651,14 @@ class NMG_ObjectSettings(PropertyGroup):
     variant: EnumProperty(description="Which object of the collection goes on each point", name="Variation", items=VARIANT_ITEMS, update=_source_changed)
     variant_seed: IntProperty(name="Seed", default=0, update=_source_changed,
                               description="Seed of the random variation")
+    sort_axis: EnumProperty(name="Axis", default="Z", update=_source_changed,
+                            description="Sort: the axis the objects of the collection follow, from the first to the last",
+                            items=[("X", "X", "First object at −X, last at +X"),
+                                   ("Y", "Y", "First object at −Y, last at +Y"),
+                                   ("Z", "Z", "First object at the bottom, last at the top"),
+                                   ("-X", "−X", "First object at +X, last at −X"),
+                                   ("-Y", "−Y", "First object at +Y, last at −Y"),
+                                   ("-Z", "−Z", "First object at the top, last at the bottom")])
     clone_layout: EnumProperty(name="Layout", default="POINTS", update=_source_changed,
                                description="Where the clones go", items=[
         ("LINEAR", "Linear", "In a row: each clone moves by Offset from the previous one", "IPO_LINEAR", 0),
@@ -609,7 +667,26 @@ class NMG_ObjectSettings(PropertyGroup):
         ("HONEYCOMB", "Honeycomb", "A grid with every other row shifted by half (a hexagon pattern)", "MESH_ICOSPHERE", 3),
         ("POINTS", "On Points", "On the points of the source object (mesh vertices, point cloud, curve points)",
          "VERTEXSEL", 4),
+        ("VOLUME", "Volume", "Fills the volume of another object with clones, like bricks. Any mesh works: open, "
+         "non-manifold or in many parts is read as solid", "MESH_MONKEY", 5),
     ])
+    fill_object: PointerProperty(type=bpy.types.Object, name="Fill Object", update=_source_changed,
+                                 poll=lambda self, o: o.type in {"MESH", "CURVE", "FONT", "SURFACE", "META"},
+                                 description="The object whose volume is filled with clones")
+    fill_spacing: FloatVectorProperty(name="Spacing", size=3, default=(1.0, 1.0, 1.0), min=0.0, subtype="TRANSLATION",
+                                      update=_source_changed,
+                                      description="Distance between clones on X, Y and Z at Scale 1, in the axes of "
+                                                  "the fill object (the size of the clone = touching)")
+    fill_rotation: FloatVectorProperty(name="Rotation", size=3, subtype="EULER", update=_source_changed,
+                                       description="Turns every clone by this much (on top of the fill object's "
+                                                   "rotation). Does not move the clones")
+    fill_scale: FloatVectorProperty(name="Scale", size=3, default=(1.0, 1.0, 1.0), min=0.0, update=_fill_scale_changed,
+                                    description="Size of every clone. The spacing follows it: smaller clones = "
+                                                "more of them filling the volume, always touching")
+    fill_stagger: BoolProperty(name="Stagger", default=False, update=_source_changed,
+                               description="Shifts every other layer by half a step, like a brick wall")
+    fill_shell: FloatProperty(name="Shell", default=0.0, min=0.0, subtype="DISTANCE", update=_source_changed,
+                              description="Only clones within this distance of the surface (a hollow fill). 0 = solid")
     lin_count: IntProperty(name="Count", default=5, min=0, update=_source_changed, description="How many clones")
     lin_offset: FloatVectorProperty(name="Offset", size=3, default=(0.0, 0.0, 1.0), subtype="TRANSLATION",
                                     update=_source_changed, description="Distance from one clone to the next")
@@ -649,6 +726,9 @@ class NMG_ObjectSettings(PropertyGroup):
     trail_frames: IntProperty(name="Trail Frames", default=0, min=0, update=_trail_changed,
                               description="Adds one curve per clone through its last positions (a motion trail). "
                                           "Read them in Geometry Nodes with Read Clones > Trails. 0 = off")
+    trail_full: BoolProperty(name="Whole Path", default=False, update=_trail_changed,
+                             description="The trail keeps the whole path from the start of the scene: its tail stays "
+                                         "where the clone started and only the head moves (Trail Frames is ignored)")
     display_mode: EnumProperty(name="Display", items=DISPLAY_MODES, default="FULL", update=_display_changed,
                                description="How the clones look in the viewport. The render always shows the full "
                                            "pieces, and Read Clones / Clone Info keep reading the real clones")
@@ -665,8 +745,9 @@ class NMG_ObjectSettings(PropertyGroup):
     explosion: PointerProperty(type=NMG_ExplosionSettings)
     effectors: CollectionProperty(type=NMG_Effector)
     effector_index: IntProperty()
-    show_weights: BoolProperty(name="Show Weight", default=True,
-                               description="Colors the clones by the weight of the selected falloff (live)")
+    show_weights: BoolProperty(name="Weight Dots", default=True,
+                               description="A dot on each clone with the weight of the selected effector's falloff "
+                                           "(blue = 0, yellow = 1). Viewport only")
     push_apart: PointerProperty(type=NMG_PushApartSettings)
     dynamics: PointerProperty(type=NMG_DynamicsSettings)
     fracture: PointerProperty(type=NMG_FractureSettings)
