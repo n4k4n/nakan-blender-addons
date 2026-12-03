@@ -626,6 +626,61 @@ def _clones_from_points(out_ob, depsgraph):
     return c, sorted(names)
 
 
+# ------------------------------------------------------------------ curva como fonte
+CURVE_DOT = "NMG Curve Point"
+
+
+def curve_dot_object():
+    """O 'pedaço' de um clone de curva: um vértice solto (não aparece nem no render)."""
+    ob = bpy.data.objects.get(CURVE_DOT)
+    if ob is None or ob.type != "MESH":
+        me = bpy.data.meshes.new(CURVE_DOT)
+        me.from_pydata([(0.0, 0.0, 0.0)], [], [])
+        ob = bpy.data.objects.new(CURVE_DOT, me)
+        ob.hide_render = True
+    return ob
+
+
+def is_curve_source(s):
+    return (s.source_type == "OBJECT" and s.pieces_collection is not None
+            and bool(s.pieces_collection.get("nmg_curve")) and s.source_object is not None)
+
+
+def curve_samples(pl, n, closed_ends=False):
+    """n pontos espaçados por igual na curva, na ordem dela. Numa curva fechada, closed_ends=False
+    reparte a volta (i/n); True põe o último em cima do primeiro (a linha do Tracer fecha)."""
+    if n <= 1:
+        return pl.point(np.zeros(max(n, 0)))
+    if pl.closed and not closed_ends:
+        t = np.arange(n) / n
+    else:
+        t = np.linspace(0.0, 1.0, n)
+    return pl.point(t)
+
+
+def _clones_from_curve(out_ob, depsgraph):
+    from . import extras
+    s = out_ob.nakan_mograph
+    dot = curve_dot_object()
+    coll = s.pieces_collection
+    for o in list(coll.objects):
+        if o != dot:
+            coll.objects.unlink(o)
+    if dot.name not in coll.objects:
+        coll.objects.link(dot)
+    res = extras.curve_polyline(out_ob, s.source_object, depsgraph)
+    if res is None:
+        return Clones(np.zeros((0, 3)), np.zeros(0)), [dot.name]
+    _key, pl = res
+    n = int(s.curve_points)
+    P = curve_samples(pl, n)
+    tiny = Hulls.box([[1e-4] * 3])
+    c = Clones(P, np.zeros(n), P.min(0) if n else None, P.max(0) if n else None,
+               piece_index=np.zeros(n, np.int64), hulls=_hulls.build([(tiny.pts, tiny.nrm)]))
+    c.ids = np.arange(n, dtype=np.int64)
+    return c, [dot.name]
+
+
 _built = {}
 
 
@@ -664,6 +719,8 @@ def build_clones(out_ob, depsgraph):
         return Clones(np.zeros((0, 3)), np.zeros(0)), []
     if s.source_type == "POINTS":
         return _clones_from_points(out_ob, depsgraph)
+    if is_curve_source(s):
+        return _clones_from_curve(out_ob, depsgraph)
     if s.source_type == "OBJECT" and s.source_object is not None:
         items = read_instances(s.source_object, depsgraph)
         if items:

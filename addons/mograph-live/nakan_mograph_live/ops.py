@@ -75,7 +75,13 @@ class NMG_OT_generate(bpy.types.Operator):
             name = f"{src.name}_MoGraph"
             frame = src.matrix_world.copy()
             dg = context.evaluated_depsgraph_get()
-            if source.has_instances(src, dg):
+            curve_src = src.type == "CURVE" and not source.has_instances(src, dg)
+            if curve_src:
+                # curva: cada clone é um ponto ao longo dela (para Tracer, Inheritance, MoSpline…)
+                pcoll = bpy.data.collections.new(f"NMG_{name}_pieces")
+                pcoll["nmg_curve"] = True
+                pcoll.objects.link(source.curve_dot_object())
+            elif source.has_instances(src, dg):
                 # instâncias (GN / Fracture): lidas ao vivo, pedaços criados sob demanda
                 pcoll = bpy.data.collections.new(f"NMG_{name}_pieces")
             else:
@@ -128,6 +134,7 @@ class NMG_OT_generate(bpy.types.Operator):
                 setattr(s, k, getattr(sc, k))
         elif sc.source_type == "OBJECT":
             s.source_object = src
+            s.curve_points = sc.curve_points
             for k in s.fracture.bl_rna.properties.keys():
                 if k not in {"rna_type", "name"}:
                     setattr(s.fracture, k, getattr(sc, k))

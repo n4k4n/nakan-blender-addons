@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 — Curves
+- **Curve as a source**: select a curve and Generate (Active Object). Each clone is a point along it, evenly
+  spaced and in the curve's order (Points sets how many). The clones are invisible points, made for Create
+  Tracer (the line), Inheritance (morph), MoSpline and the GN nodes.
+- **Inheritance to a curve**: pick a curve as Target and the clones spread evenly along it, in order. On a
+  closed curve (a circle) the last clone lands on the first, so the Tracer line closes.
+- Together: a curve that draws itself and turns into another curve, with no Geometry Nodes setup.
+
 ## 1.3.1 — Fixes
 - Editing the source (its Geometry Nodes, a text, the mesh) updates the clones live again. The MoGraph
   depends on its source, so the update was being mistaken for the MoGraph's own refresh and skipped.

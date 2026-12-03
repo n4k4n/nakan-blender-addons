@@ -405,6 +405,9 @@ class NMG_PT_main(bpy.types.Panel):
                             col.label(text="Marked Geometry Nodes: only the marked instances become clones", icon="CHECKMARK")
                         else:
                             col.operator("nakan_mograph.add_marker", icon="NODETREE")
+                if sc.source_type == "OBJECT" and src is not None and src.type == "CURVE":
+                    col.prop(sc, "curve_points")
+                    col.label(text="One clone per point along the curve", icon="CURVE_DATA")
                 if sc.source_type == "POINTS":
                     draw_clone_settings(col, sc)
                 elif sc.source_type == "FRACTURE":
@@ -477,7 +480,9 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
         names = {"OBJECT": "Object / GN", "COLLECTION": "Collection", "POINTS": "Points (Cloner)",
                  "TEXT": "Text / Logo"}
         kind = names.get(s.source_type, "")
-        if s.source_type == "OBJECT" and s.pieces_collection is not None and "nmg_native_key" in s.pieces_collection:
+        if s.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_curve"):
+            kind = "Curve"
+        elif s.source_type == "OBJECT" and s.pieces_collection is not None and "nmg_native_key" in s.pieces_collection:
             kind = "Fracture"
         elif s.source_type == "OBJECT" and s.source_object is not None and s.source_object.modifiers.get("NMG Fracture"):
             kind = "Fracture (node group)"
@@ -503,6 +508,10 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
                     layout.operator("nakan_mograph.add_marker", icon="NODETREE")
         if s.source_type == "POINTS":
             draw_clone_settings(layout, s)
+        from . import source as _src
+        if _src.is_curve_source(s):
+            layout.prop(s, "curve_points")
+            layout.label(text="Tip: Create Tracer draws the line; Inheritance with a curve morphs it", icon="INFO")
         if s.source_type == "TEXT":
             t = s.text
             layout.prop(t, "split")

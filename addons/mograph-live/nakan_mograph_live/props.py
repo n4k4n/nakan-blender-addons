@@ -261,7 +261,7 @@ EFFECTOR_KINDS = [
     ("SHADER", "Shader", "Brightness of a projected image (Empty) drives Position/Rotation/Scale", "TEXTURE", 8),
     ("FORMULA", "Formula", "A formula per clone drives Position/Rotation/Scale", "SCRIPT", 9),
     ("TIME", "Time", "Position/Rotation/Scale per second (spins without keyframes)", "TIME", 10),
-    ("INHERIT", "Inheritance", "Inherits position/rotation/scale from another MoGraph object, or moves to the vertices of a mesh"
+    ("INHERIT", "Inheritance", "Inherits position/rotation/scale from another MoGraph object, or moves to the vertices of a mesh or along a curve"
                                " (the clones form the shape)", "LINKED", 11),
     ("GN", "Geometry Nodes", "Your own node group acts on the clones (one point per clone), inside the stack",
      "GEOMETRY_NODES", 12),
@@ -296,7 +296,8 @@ class NMG_Effector(PropertyGroup):
     noise_speed: FloatProperty(name="Speed", default=0.5, soft_min=0.0, soft_max=5.0, update=_changed)
     target: PointerProperty(type=bpy.types.Object, name="Target", update=_changed)
     inherit_mode: EnumProperty(name="Inherit From", update=_changed, items=[
-        ("OBJECT", "Object", "Another MoGraph object (clone i ↔ clone i) or the vertices of a mesh"),
+        ("OBJECT", "Object", "Another MoGraph object (clone i ↔ clone i), the vertices of a mesh, or a curve (the clones "
+                             "spread evenly along it, in order)"),
         ("CHANNEL", "Source Channel", "Instances marked without Main in the same Geometry Nodes tree, on the chosen Channel. Each clone"
                                       " goes to the target with the same ID"),
     ])
@@ -570,6 +571,8 @@ class NMG_ObjectSettings(PropertyGroup):
         ("TEXT", "Text / Logo", "A text or logo split into letters, words, lines or islands"),
     ])
     text: PointerProperty(type=NMG_TextSettings)
+    curve_points: IntProperty(name="Points", default=64, min=2, soft_max=1000, update=_source_changed,
+                              description="Curve source: how many clones, evenly spaced along the curve in its order")
     clone_mode: EnumProperty(name="Clone", items=CLONE_MODE_ITEMS, update=_source_changed)
     clone_object: PointerProperty(type=bpy.types.Object, name="Object", update=_source_changed,
                                   description="Object cloned on every point")
@@ -637,6 +640,8 @@ class NMG_SceneSettings(PropertyGroup):
     ])
     text_split: EnumProperty(name="Split By", items=TEXT_SPLIT)
     text_fracture: BoolProperty(name="Fracture Each Part", default=False)
+    curve_points: IntProperty(name="Points", default=64, min=2, soft_max=1000,
+                              description="Curve: how many clones, evenly spaced along the curve in its order")
     clone_mode: EnumProperty(name="Clone", items=CLONE_MODE_ITEMS)
     clone_object: PointerProperty(type=bpy.types.Object, name="Object")
     clone_collection: PointerProperty(type=bpy.types.Collection, name="Collection")

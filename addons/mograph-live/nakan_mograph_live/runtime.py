@@ -324,6 +324,20 @@ def inherit_key(ob, src):
         S = S * float(np.cbrt(abs(np.linalg.det(M[:3, :3]))))
         key = ("out", src.name, frame, round(float(P.sum()), 6), len(P))
         _ef.INHERIT_DATA[key] = (P, Q, S)
+    elif src.type == "CURVE":
+        # curva: os clones se espalham por igual ao longo dela, na ordem (clone 0 no início).
+        # Numa curva fechada o último cai em cima do primeiro, para a linha do Tracer fechar.
+        from . import extras
+        from .source import curve_samples
+        res = extras.curve_polyline(ob, src)
+        r0 = peek(ob)
+        if res is None or r0 is None or r0.pipeline is None:
+            return None
+        pkey, pl = res
+        n = len(r0.pipeline.clones)
+        key = ("curve", pkey, n)
+        if key not in _ef.INHERIT_DATA:
+            _ef.INHERIT_DATA[key] = (curve_samples(pl, n, closed_ends=True), None, None)
     elif src.type == "MESH":
         dg = bpy.context.evaluated_depsgraph_get()
         ev = src.evaluated_get(dg)
