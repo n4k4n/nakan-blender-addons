@@ -245,7 +245,8 @@ def needs_per_frame(ob, _seen=None):
                 continue
             if f.shape == "NOISE" and f.noise_speed != 0:
                 return True
-            if f.shape in {"FREEZE", "DECAY", "CASCADE"} or (f.shape == "FORMULA" and uses_time(f.formula)):
+            if f.shape in {"FREEZE", "DECAY"} or (f.shape == "CASCADE" and f.cascade_mode == "FRAMES") \
+                    or (f.shape == "FORMULA" and uses_time(f.formula)):
                 return True
             if f.shape == "TEXTURE" and f.image is not None and f.image.source in {"SEQUENCE", "MOVIE"}:
                 return True

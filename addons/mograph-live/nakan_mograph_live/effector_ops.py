@@ -218,6 +218,7 @@ class NMG_OT_falloff_add(bpy.types.Operator):
             f.paint_key = paint.new_key()
             s.show_weights = True
         if self.shape == "CASCADE":
+            f.cascade_mode = "OFFSET"             # novos: slider, sem depender da timeline
             f.cascade_start = float(context.scene.frame_current)
             f.contour = "SMOOTH"            # cada clone acelera e freia
             f.show_remap = True

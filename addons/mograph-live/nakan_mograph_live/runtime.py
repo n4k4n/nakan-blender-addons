@@ -481,8 +481,17 @@ def falloff_specs(ob, falloffs):
                                rate=float(f.rate), attr=f.attr_name if f.shape == "ATTRIBUTE" else "",
                                cascade_start=float(f.cascade_start), cascade_spacing=float(f.cascade_spacing),
                                cascade_duration=float(f.cascade_duration),
-                               cascade_reverse=bool(f.cascade_reverse)))
+                               cascade_reverse=bool(f.cascade_reverse), cascade_mode=f.cascade_mode,
+                               cascade_offset=float(f.cascade_offset), cascade_width=float(f.cascade_width),
+                               curve_lut=_curve_lut(f)))
     return tuple(out)
+
+
+def _curve_lut(f):
+    if f.contour != "CURVE":
+        return ()
+    from . import curves_store
+    return curves_store.lut(f)
 
 
 def effector_specs(ob, with_map=False):
@@ -1105,14 +1114,27 @@ def on_depsgraph_update(scene, depsgraph):
         return
     changed = set()
     moved = set()
+    curves_edited = False
     for u in depsgraph.updates:
         idd = u.id
         if isinstance(idd, bpy.types.NodeTree):
-            gnfx.bump(idd.original.name if idd.original else idd.name)
+            nm = idd.original.name if idd.original else idd.name
+            if nm == ".NMG Falloff Curves":
+                curves_edited = True
+            gnfx.bump(nm)
         elif isinstance(idd, bpy.types.Object) and (u.is_updated_transform or u.is_updated_geometry):
             changed.add(idd.original.name)
             if u.is_updated_transform:
                 moved.add(idd.original.name)
+    if curves_edited:                           # mexeu numa curva de falloff: recalcula quem usa curva
+        for ob in outs:
+            s = ob.nakan_mograph
+            if any(f.contour == "CURVE" for e in s.effectors for f in e.falloffs) or \
+                    any(f.contour == "CURVE" for f in s.push_apart.falloffs):
+                r = rt(ob)
+                r.dirty = True
+                r.time_dep = None
+        schedule()
     if not changed:
         return
     any_dirty = False

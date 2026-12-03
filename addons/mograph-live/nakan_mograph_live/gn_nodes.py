@@ -431,3 +431,21 @@ def get_mospline():
     b.link(tube.outputs[0], go.inputs["Curves"])
     t["nmg_v"] = _MOSPLINE_VERSION
     return t
+
+
+# ------------------------------------------------------------------ Curve to hair shape (tubo)
+HAIR_SHAPE = "Curve to hair shape"
+
+
+def get_hair_shape():
+    """O node group 'Curve to hair shape' do Nakan (perfil, afinamento, twist, caps, UV), embutido no
+    addon. Se o arquivo já tem um com esse nome, usa o do arquivo."""
+    import os
+    t = bpy.data.node_groups.get(HAIR_SHAPE)
+    if t is not None and t.bl_idname == "GeometryNodeTree":
+        return t
+    path = os.path.join(os.path.dirname(__file__), "assets", "curve_to_hair_shape.blend")
+    with bpy.data.libraries.load(path, link=False) as (src, dst):
+        dst.node_groups = [HAIR_SHAPE]
+    t = bpy.data.node_groups.get(HAIR_SHAPE)
+    return t

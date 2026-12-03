@@ -64,6 +64,10 @@ class FalloffSpec:
     cascade_spacing: float = 2.0    # CASCADE: frames entre o início de um clone e o do próximo
     cascade_duration: float = 12.0  # CASCADE: frames que cada clone leva de 0 a 1
     cascade_reverse: bool = False   # CASCADE: do último para o primeiro
+    cascade_mode: str = "FRAMES"    # CASCADE: FRAMES (pela timeline) | OFFSET (slider 0–1)
+    cascade_offset: float = 0.0     # CASCADE/OFFSET: 0 = ninguém começou, 1 = todos chegaram
+    cascade_width: float = 0.2      # CASCADE/OFFSET: fração da fila em transição ao mesmo tempo
+    curve_lut: tuple = ()           # contorno CURVE: a curva desenhada (amostras 0→1)
     angle: float = 3.14159265       # RADIAL: abertura (radianos)
     ring: float = 0.25              # TORUS: raio do tubo (fração do tamanho)
     length: float = 1.0             # CAPSULE: meia-altura da parte reta
@@ -120,6 +124,9 @@ def contour(w, f: FalloffSpec):
     elif c == "WAVE":
         n = max(int(f.steps), 1)
         w = 0.5 - 0.5 * np.cos(np.clip(w, 0, 1) * n * 2.0 * np.pi)
+    elif c == "CURVE" and len(f.curve_lut) > 1:
+        lut = np.asarray(f.curve_lut, dtype=np.float64)
+        w = np.interp(np.clip(w, 0, 1), np.linspace(0.0, 1.0, len(lut)), lut)
     if f.out_min != 0.0 or f.out_max != 1.0:
         w = f.out_min + (f.out_max - f.out_min) * w
     return w
@@ -159,9 +166,15 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             rank = np.arange(n, dtype=np.float64)
         if f.cascade_reverse:
             rank = (n - 1) - rank
-        frame = float(c.get("frame", 0.0))
-        dur = max(float(f.cascade_duration), 1e-6)
-        w = np.clip((frame - float(f.cascade_start) - rank * float(f.cascade_spacing)) / dur, 0.0, 1.0)
+        if f.cascade_mode == "OFFSET":
+            # slider: cada clone faz 0→1 numa janela de largura Width, em fila pela ordem
+            u = rank / max(n - 1, 1)
+            wd = max(float(f.cascade_width), 1e-4)
+            w = np.clip((float(f.cascade_offset) * (1.0 + wd) - u) / wd, 0.0, 1.0)
+        else:
+            frame = float(c.get("frame", 0.0))
+            dur = max(float(f.cascade_duration), 1e-6)
+            w = np.clip((frame - float(f.cascade_start) - rank * float(f.cascade_spacing)) / dur, 0.0, 1.0)
     elif f.shape == "FORMULA":
         c = dict(ctx or {}); c["seed"] = f.noise_seed
         w = np.clip(_formula.evaluate(f.formula, n, c, points, acc), 0.0, 1.0)

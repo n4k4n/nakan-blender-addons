@@ -81,6 +81,15 @@ def _image_note(layout, img):
         layout.label(text="Image sequence: follows the frame (Empty's frame settings)", icon="SEQUENCE")
 
 
+def _draw_curve(layout, f):
+    from . import curves_store
+    n = curves_store.node_for(f, create=False)
+    if n is None:
+        layout.operator("nakan_mograph.falloff_curve_init", icon="FCURVE").path = f.path_from_id()
+    else:
+        layout.template_curve_mapping(n, "mapping")
+
+
 def draw_falloffs(layout, owner, target):
     box = layout.box()
     row = box.row(align=True)
@@ -142,11 +151,21 @@ def draw_falloffs(layout, owner, target):
         elif f.shape == "RANDOM":
             col.prop(f, "noise_seed")
         elif f.shape == "CASCADE":
-            rr = col.row(align=True)
-            rr.prop(f, "cascade_start"); rr.prop(f, "cascade_spacing"); rr.prop(f, "cascade_duration")
-            col.prop(f, "cascade_reverse")
-            last = f.cascade_start + max(_clone_count(owner) - 1, 0) * f.cascade_spacing + f.cascade_duration
-            col.label(text=f"Last clone ends on frame {last:.0f}", icon="TIME")
+            col.row(align=True).prop(f, "cascade_mode", expand=True)
+            if f.cascade_mode == "OFFSET":
+                col.prop(f, "cascade_offset", slider=True)
+                col.prop(f, "cascade_width", slider=True)
+                col.prop(f, "cascade_reverse")
+                rr = col.row(align=True)
+                rr.prop(f, "contour", text="Shape")
+                if f.contour == "CURVE":
+                    _draw_curve(col, f)
+            else:
+                rr = col.row(align=True)
+                rr.prop(f, "cascade_start"); rr.prop(f, "cascade_spacing"); rr.prop(f, "cascade_duration")
+                col.prop(f, "cascade_reverse")
+                last = f.cascade_start + max(_clone_count(owner) - 1, 0) * f.cascade_spacing + f.cascade_duration
+                col.label(text=f"Last clone ends on frame {last:.0f}", icon="TIME")
         elif f.shape == "FORMULA":
             col.prop(f, "formula", text="")
             from .engine import formula as _fm
@@ -181,6 +200,8 @@ def draw_falloffs(layout, owner, target):
                 rc.prop(f, "contour", text="")
                 if f.contour in {"STEPS", "WAVE"}:
                     rc.prop(f, "steps", text="Steps" if f.contour == "STEPS" else "Waves")
+                elif f.contour == "CURVE" and not (f.shape == "CASCADE" and f.cascade_mode == "OFFSET"):
+                    _draw_curve(rc, f)
                 r2 = rc.row(align=True)
                 r2.prop(f, "out_min"); r2.prop(f, "out_max")
 
@@ -569,9 +590,11 @@ class NMG_PT_effectors(_Sub, bpy.types.Panel):
 
 
 _GEN_CONTROLS = {
-    "TRACER": (("End", "Start"), ("Thickness",), ("Smooth", "Closed")),
-    "MOSPLINE": (("End", "Start"), ("Length", "Curl"), ("Weight Attribute",), ("Radius", "Tube")),
+    "TRACER": (("End", "Start"), ("Smooth", "Closed")),
+    "MOSPLINE": (("End", "Start"), ("Length", "Curl"), ("Weight Attribute",)),
 }
+_TUBE_CONTROLS = (("Scale", "Profile Resolution"), ("Tip Radius", "Taper Shape"), ("Twist", "Rotation"),
+                  ("Caps", "Shade Smooth"))
 
 
 class NMG_PT_generators(_Sub, bpy.types.Panel):
@@ -604,7 +627,13 @@ class NMG_PT_generators(_Sub, bpy.types.Panel):
             row.operator("nakan_mograph.generator_remove", text="", icon="X", emboss=False).name = gob.name
             col = box.column(align=True)
             missing = False
-            for names in _GEN_CONTROLS[kind]:
+            rows = list(_GEN_CONTROLS[kind])
+            tube = marker.mod_input(m, "Tube")
+            if tube is not None:
+                rows.append(("Tube",))
+                if tube.value:
+                    rows += list(_TUBE_CONTROLS)
+            for names in rows:
                 r = col.row(align=True)
                 for nm in names:
                     v = marker.mod_input(m, nm)
@@ -612,6 +641,8 @@ class NMG_PT_generators(_Sub, bpy.types.Panel):
                         missing = True
                         continue
                     r.prop(v, "value", text=nm)
+            if tube is not None and tube.value:
+                box.label(text="More tube settings (profile, caps, UV) on its modifier", icon="MODIFIER")
             if missing:
                 box.label(text="Older object: its settings are inside the node (recreate it to get them here)",
                           icon="INFO")

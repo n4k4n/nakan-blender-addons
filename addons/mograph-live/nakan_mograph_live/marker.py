@@ -569,11 +569,132 @@ def expose_group_inputs(t, g, skip=()):
     return gi
 
 
+_TUBE_SKIP = {"Curve"}
+
+
+def _copy_socket(t, it, parent=None, name=None):
+    ns = t.interface.new_socket(name or it.name, in_out="INPUT", socket_type=it.socket_type, parent=parent)
+    ns.description = it.description
+    for a in ("default_value", "min_value", "max_value", "subtype"):
+        if hasattr(it, a) and hasattr(ns, a):
+            try:
+                setattr(ns, a, getattr(it, a))
+            except Exception:
+                pass
+    return ns
+
+
+def _link_by_id(t, gi, outer, node, inner):
+    so = next((x for x in gi.outputs if x.identifier == outer.identifier), None)
+    si = next((x for x in node.inputs if x.identifier == inner.identifier), None)
+    if so is not None and si is not None:
+        t.links.new(so, si)
+
+
+def build_generator_tree(src, kind):
+    """Árvore do objeto Tracer/MoSpline: o gerador + tubo opcional pelo 'Curve to hair shape',
+    com todos os controles no modificador (o tubo em painéis)."""
+    from . import gn_nodes
+    t = bpy.data.node_groups.new(f"{src.name} {'Tracer' if kind == 'TRACER' else 'MoSpline'}", "GeometryNodeTree")
+    t.is_modifier = True
+    io = t.interface
+    io.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    io.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    N, L = t.nodes, t.links
+    go = N.new("NodeGroupOutput"); go.location = (1100, 0)
+    pairs = []                                  # (socket de fora, node, socket de dentro)
+    if kind == "TRACER":
+        g = N.new("GeometryNodeGroup"); g.node_tree = get_tracer(); g.location = (0, 0)
+        g.inputs["MoGraph Object"].default_value = src
+        g.inputs["Thickness"].default_value = 0.0         # o tubo é o hair shape
+        for it in g.node_tree.interface.items_tree:
+            if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" \
+                    and it.name not in ("MoGraph Object", "Thickness"):
+                pairs.append((_copy_socket(t, it), g, it))
+        curve = g.outputs["Curve"]
+        rad = N.new("GeometryNodeSetCurveRadius"); rad.location = (250, 0)   # raio 1: Scale = espessura
+        rad.inputs["Radius"].default_value = 1.0
+        L.new(curve, rad.inputs["Curve"]); curve = rad.outputs[0]
+        weight_attr = None
+    else:
+        rd = N.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (-300, 0)
+        rd.inputs["MoGraph Object"].default_value = src
+        g = N.new("GeometryNodeGroup"); g.node_tree = gn_nodes.get_mospline(); g.location = (0, 0)
+        L.new(rd.outputs["Points"], g.inputs["Geometry"])   # transforms certos mesmo com Display Box/Points
+        g.inputs["Tube"].default_value = False
+        weight_attr = io.new_socket("Weight Attribute", in_out="INPUT", socket_type="NodeSocketString")
+        weight_attr.description = ("Name of a clone attribute used as the weight, e.g. w_plain (an effector's weight). "
+                                   "Empty = Weight")
+        for it in g.node_tree.interface.items_tree:
+            if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" \
+                    and it.socket_type != "NodeSocketGeometry" and it.name != "Tube":
+                pairs.append((_copy_socket(t, it), g, it))
+        curve = g.outputs["Curves"]
+    # tubo pelo Curve to hair shape
+    hs = N.new("GeometryNodeGroup"); hs.node_tree = gn_nodes.get_hair_shape(); hs.location = (500, -200)
+    tube = io.new_socket("Tube", in_out="INPUT", socket_type="NodeSocketBool")
+    tube.description = "Turns the curve into a mesh with your 'Curve to hair shape' (profile, taper, twist, caps, UV)"
+    tube.default_value = False
+    panels = {}
+    root = io.new_panel("Tube", default_closed=True)
+    for it in hs.node_tree.interface.items_tree:
+        if getattr(it, "item_type", "") != "SOCKET" or it.in_out != "INPUT" or it.name in _TUBE_SKIP \
+                or it.socket_type == "NodeSocketGeometry":
+            continue
+        par = getattr(it, "parent", None)
+        pname = par.name if par is not None and getattr(par, "item_type", "") == "PANEL" and par.name else None
+        if pname and pname not in panels:
+            panels[pname] = io.new_panel(f"Tube: {pname}", default_closed=True)
+        ns = _copy_socket(t, it, parent=panels.get(pname, root))
+        if kind == "MOSPLINE" and it.name == "Scale":
+            ns.default_value = 1.0               # o raio já vem do Radius do MoSpline
+        pairs.append((ns, hs, it))
+    gi = N.new("NodeGroupInput"); gi.location = (-600, -300)
+    for outer, node, inner in pairs:
+        _link_by_id(t, gi, outer, node, inner)
+    for outer, node, inner in pairs:             # menus: o padrão só vale depois de ligado
+        if outer.socket_type == "NodeSocketMenu":
+            try:
+                outer.default_value = inner.default_value
+            except Exception:
+                pass
+    if weight_attr is not None:
+        na = N.new("GeometryNodeInputNamedAttribute"); na.data_type = "FLOAT"; na.location = (-300, -400)
+        L.new(next(x for x in gi.outputs if x.identifier == weight_attr.identifier), na.inputs["Name"])
+        sw = N.new("GeometryNodeSwitch"); sw.input_type = "FLOAT"; sw.location = (-150, -350)
+        L.new(na.outputs["Exists"], sw.inputs["Switch"])
+        wl = [l for l in L if l.to_node == g and l.to_socket.name == "Weight"]
+        for l in wl:
+            L.new(l.from_socket, sw.inputs["False"]); L.remove(l)
+        L.new(na.outputs["Attribute"], sw.inputs["True"])
+        L.new(sw.outputs[0], g.inputs["Weight"])
+    L.new(curve, hs.inputs["Curve"])
+    swt = N.new("GeometryNodeSwitch"); swt.input_type = "GEOMETRY"; swt.location = (850, 0)
+    L.new(next(x for x in gi.outputs if x.identifier == tube.identifier), swt.inputs["Switch"])
+    L.new(curve, swt.inputs["False"]); L.new(hs.outputs[0], swt.inputs["True"])
+    L.new(swt.outputs[0], go.inputs[0])
+    return t
+
+
+def _new_generator_object(src, kind):
+    from . import output
+    t = build_generator_tree(src, kind)
+    nm = f"{src.name}_{'Tracer' if kind == 'TRACER' else 'MoSpline'}"
+    cu = bpy.data.curves.new(nm, "CURVE")
+    ob = bpy.data.objects.new(nm, cu)
+    output.link_helper(src, ob)
+    ob.matrix_world = src.matrix_world
+    mod = ob.modifiers.new("Tracer" if kind == "TRACER" else "MoSpline", "NODES")
+    mod.node_group = t
+    return ob, mod
+
+
 class NMG_OT_add_tracer(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_tracer"
     bl_label = "Create Tracer (Curve Through Clones)"
     bl_description = ("Creates an object with a curve through the clones of this MoGraph in ID order (the 'MoGraph "
-                      "Tracer' node, also in Add > MoGraph in Geometry Nodes). Animate End to grow the curve")
+                      "Tracer' node, also in Add > MoGraph in Geometry Nodes). Animate End to grow the curve; Tube "
+                      "makes it a mesh with 'Curve to hair shape'")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -582,23 +703,7 @@ class NMG_OT_add_tracer(bpy.types.Operator):
         return ob is not None and ob.nakan_mograph.is_output
 
     def execute(self, context):
-        src = context.object
-        tracer = get_tracer()
-        t = bpy.data.node_groups.new(f"{src.name} Tracer", "GeometryNodeTree")
-        t.is_modifier = True
-        t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-        t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-        go = t.nodes.new("NodeGroupOutput"); go.location = (300, 0)
-        g = t.nodes.new("GeometryNodeGroup"); g.node_tree = tracer; g.location = (0, 0)
-        g.inputs["MoGraph Object"].default_value = src
-        t.links.new(g.outputs["Curve"], go.inputs[0])
-        expose_group_inputs(t, g, skip=("MoGraph Object",))
-        cu = bpy.data.curves.new(f"{src.name}_Tracer", "CURVE")
-        ob = bpy.data.objects.new(f"{src.name}_Tracer", cu)
-        from . import output
-        output.link_helper(src, ob)
-        ob.matrix_world = src.matrix_world
-        ob.modifiers.new("Tracer", "NODES").node_group = t
+        ob, _mod = _new_generator_object(context.object, "TRACER")
         self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Tracer and MoSpline) and on its modifier.")
         return {"FINISHED"}
 
@@ -616,56 +721,15 @@ class NMG_OT_add_mospline(bpy.types.Operator):
         return ob is not None and ob.nakan_mograph.is_output
 
     def execute(self, context):
-        from . import gn_nodes, output
         src = context.object
-        t = bpy.data.node_groups.new(f"{src.name} MoSpline", "GeometryNodeTree")
-        t.is_modifier = True
-        t.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-        t.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-        go = t.nodes.new("NodeGroupOutput"); go.location = (500, 0)
-        rd = t.nodes.new("GeometryNodeGroup"); rd.node_tree = get_reader(); rd.location = (-250, 0)
-        rd.inputs["MoGraph Object"].default_value = src
-        g = t.nodes.new("GeometryNodeGroup"); g.node_tree = gn_nodes.get_mospline(); g.location = (0, 0)
-        t.links.new(rd.outputs["Points"], g.inputs["Geometry"])     # transforms certos mesmo com Display Box/Points
-        # as entradas do MoSpline aparecem no modificador
-        gi = t.nodes.new("NodeGroupInput"); gi.location = (-500, -200)
-        sa = t.interface.new_socket("Weight Attribute", in_out="INPUT", socket_type="NodeSocketString")
-        sa.description = "Name of a clone attribute used as the weight, e.g. w_plain (an effector's weight). Empty = Weight"
-        for it in g.node_tree.interface.items_tree:
-            if getattr(it, "item_type", "") != "SOCKET" or it.in_out != "INPUT" or it.socket_type == "NodeSocketGeometry":
-                continue
-            ns = t.interface.new_socket(it.name, in_out="INPUT", socket_type=it.socket_type)
-            ns.description = it.description
-            for a in ("default_value", "min_value", "max_value", "subtype"):
-                if hasattr(it, a) and hasattr(ns, a):
-                    try:
-                        setattr(ns, a, getattr(it, a))
-                    except Exception:
-                        pass
-        for it in g.node_tree.interface.items_tree:
-            if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" and it.name in gi.outputs \
-                    and it.socket_type != "NodeSocketGeometry" and it.name != "Weight":
-                t.links.new(gi.outputs[it.name], g.inputs[it.name])
-        na = t.nodes.new("GeometryNodeInputNamedAttribute"); na.data_type = "FLOAT"; na.location = (-250, -350)
-        t.links.new(gi.outputs["Weight Attribute"], na.inputs["Name"])
-        sw = t.nodes.new("GeometryNodeSwitch"); sw.input_type = "FLOAT"; sw.location = (-100, -300)
-        t.links.new(na.outputs["Exists"], sw.inputs["Switch"])
-        t.links.new(gi.outputs["Weight"], sw.inputs["False"]); t.links.new(na.outputs["Attribute"], sw.inputs["True"])
-        t.links.new(sw.outputs[0], g.inputs["Weight"])
-        t.links.new(g.outputs["Curves"], go.inputs[0])
-        cu = bpy.data.curves.new(f"{src.name}_MoSpline", "CURVE")
-        ob = bpy.data.objects.new(f"{src.name}_MoSpline", cu)
-        output.link_helper(src, ob)
-        ob.matrix_world = src.matrix_world
-        mod = ob.modifiers.new("MoSpline", "NODES"); mod.node_group = t
+        ob, mod = _new_generator_object(src, "MOSPLINE")
         r = __import__(__package__ + ".runtime", fromlist=["x"]).peek(src)
         if r is not None and r.pipeline is not None and len(r.pipeline.clones):
             c = r.pipeline.clones
-            ln = float(max(np.linalg.norm(c.bbox_max - c.bbox_min) * 0.15, 0.05))
-            for it in t.interface.items_tree:
-                if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" and it.name == "Length":
-                    getattr(mod.properties.inputs, it.identifier).value = ln
-        self.report({"INFO"}, f"'{ob.name}': set Length, Curl, Spiral, Noise and End in the modifier.")
+            v = mod_input(mod, "Length")
+            if v is not None:
+                v.value = float(max(np.linalg.norm(c.bbox_max - c.bbox_min) * 0.15, 0.05))
+        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Tracer and MoSpline) and on its modifier.")
         return {"FINISHED"}
 
 

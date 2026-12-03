@@ -32,6 +32,16 @@ def _source_changed(self, context):
         runtime.mark_dirty(ob)
 
 
+def _contour_changed(self, context):
+    if self.contour == "CURVE":
+        from . import curves_store
+        try:
+            curves_store.node_for(self)
+        except Exception:
+            pass
+    _changed(self, context)
+
+
 def _trail_changed(self, context):
     from . import output, runtime
     ob = self.id_data
@@ -190,14 +200,16 @@ class NMG_Falloff(PropertyGroup):
     image: PointerProperty(type=bpy.types.Image, name="Image", update=_image_changed)
     rate: FloatProperty(name="Rate", default=0.05, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
                         description="Decay: how much of the stored weight fades per frame")
-    contour: EnumProperty(name="Contour", update=_changed, items=[
+    contour: EnumProperty(name="Contour", update=_contour_changed, items=[
         ("NONE", "Linear", "No remapping"),
         ("SMOOTH", "Smooth", "Smooths the ends"),
         ("EASE_IN", "Ease In", "Starts slow"),
         ("EASE_OUT", "Ease Out", "Ends slow"),
         ("STEPS", "Steps", "Quantizes into steps"),
         ("WAVE", "Wave", "Repeats in waves (rings)"),
+        ("CURVE", "Curve", "Your own curve: draw how the weight goes from 0 to 1"),
     ])
+    curve_key: StringProperty(options={"HIDDEN"}, description="Where the drawn curve of this layer is stored")
     steps: IntProperty(name="Steps", default=4, min=1, soft_max=20, update=_changed)
     out_min: FloatProperty(name="Min", default=0.0, soft_min=-1.0, soft_max=1.0, update=_changed,
                            description="Output weight where the layer gives 0")
@@ -218,6 +230,16 @@ class NMG_Falloff(PropertyGroup):
                                                "equal = one at a time")
     cascade_duration: FloatProperty(name="Duration", default=12.0, min=0.01, soft_max=120.0, step=100,
                                     update=_changed, description="Frames each clone takes to go from 0 to 1")
+    cascade_mode: EnumProperty(name="Timing", update=_changed, default="FRAMES", items=[
+        ("OFFSET", "Offset", "A slider (0–1) moves the cascade: see it while you drag, keyframe it to animate"),
+        ("FRAMES", "Frames", "Start, Spacing and Duration in frames on the timeline"),
+    ])
+    cascade_offset: FloatProperty(name="Offset", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
+                                  description="0 = no clone has started, 1 = all of them are done. Drag to see it, "
+                                              "keyframe it to animate")
+    cascade_width: FloatProperty(name="Width", default=0.2, min=0.001, max=1.0, subtype="FACTOR", update=_changed,
+                                 description="How much of the line moves at the same time: small = one by one, "
+                                             "1 = all together")
     cascade_reverse: BoolProperty(name="Last to First", default=False, update=_changed,
                                   description="Reverses the cascade order (the highest ID starts)")
     angle: FloatProperty(name="Angle", default=3.14159265, min=0.0, max=6.28318531, subtype="ANGLE", update=_changed,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 — Tubes with Curve to hair shape, ID Cascade by Offset, drawn curves
+- **Tube** on Tracer and MoSpline: turns the line into a mesh with the 'Curve to hair shape' node group
+  (profile, width/height, tip radius, taper shape, twist, rotation, caps, UV, normalized UV), bundled with
+  the add-on. The main controls are in the MoGraph panel; all of them on the object's modifier, in panels.
+- **ID Cascade → Offset**: a 0–1 slider moves the cascade (see it while you drag, keyframe it to animate),
+  with Width (how many clones move at the same time). New ID Cascades start in Offset; Frames is still there.
+- **Curve** contour on every falloff layer: draw how the weight goes from 0 to 1 (in ID Cascade it shapes the
+  move of each clone). Editing the curve updates the clones live.
+
 ## 1.4.2
 - New **Tracer and MoSpline** panel under Effectors: lists the Tracers and MoSplines of the MoGraph with their
   main controls (End, Start, Thickness, Smooth, Closed / Length, Curl, Weight Attribute, Tube), show in
