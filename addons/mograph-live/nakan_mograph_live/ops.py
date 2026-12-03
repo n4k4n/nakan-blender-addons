@@ -81,11 +81,11 @@ class NMG_OT_generate(bpy.types.Operator):
                 ev = src.evaluated_get(dg)
                 me_ = ev.to_mesh()
                 try:
-                    vert_src = me_ is not None and len(me_.vertices) > 0 and source.island_count(me_) <= 1
+                    vert_src = me_ is not None and len(me_.vertices) > 0
                 finally:
                     ev.to_mesh_clear()
             if vert_src:
-                # mesh de uma parte só: cada vértice é um clone e os effectors deformam a malha
+                # mesh: cada vértice é um clone e os effectors deformam a malha (partes soltas: Generators > Parts)
                 pcoll = bpy.data.collections.new(f"NMG_{name}_pieces")
                 pcoll["nmg_vertices"] = True
                 pcoll.objects.link(source.curve_dot_object())
@@ -615,14 +615,6 @@ def detect_source(ob, depsgraph):
     if ob.type == "CURVE":
         return "OBJECT", "Clone Along Curve"
     if ob.type == "MESH":
-        ev = ob.evaluated_get(depsgraph)
-        me = ev.to_mesh()
-        try:
-            n = source.island_count(me) if me is not None else 0
-        finally:
-            ev.to_mesh_clear()
-        if n > 1:
-            return "OBJECT", "Clone Each Part"
         return "OBJECT", "Deform Vertices"
     return "OBJECT", "Clone Object"
 
@@ -698,6 +690,7 @@ GENERATORS = [
     ("CLONER", "Cloner", "Puts an object (or a collection) on every vertex of the source", "MOD_PARTICLE_INSTANCE", 1),
     ("VERTICES", "Vertices (Deform)", "Back to the vertices of the source mesh: the effectors deform it",
      "VERTEXSEL", 2),
+    ("PARTS", "Parts", "One clone per loose part of the source mesh", "MESH_ICOSPHERE", 5),
     ("TRACER", "Tracer", "A line through the clones (separate object)", "CURVE_BEZCURVE", 3),
     ("MOSPLINE", "MoSpline", "Curves growing out of each clone (separate object)", "CURVE_PATH", 4),
 ]
@@ -732,7 +725,7 @@ def _set_pieces(ob, flag):
 class NMG_OT_add_generator(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_generator"
     bl_label = "Add Generator"
-    bl_description = "Fracture, Cloner, Tracer or MoSpline for this MoGraph"
+    bl_description = "Fracture, Cloner, Vertices, Parts, Tracer or MoSpline for this MoGraph"
     bl_options = {"REGISTER", "UNDO"}
     kind: bpy.props.EnumProperty(items=GENERATORS)
 
@@ -781,6 +774,19 @@ class NMG_OT_add_generator(bpy.types.Operator):
             s.source_type = "POINTS"
             if s.clone_object is None and s.clone_collection is None:
                 self.report({"INFO"}, "Pick the object (or collection) to clone in Generator")
+        elif self.kind == "PARTS":
+            if src is None or src.type != "MESH":
+                self.report({"ERROR"}, "Needs a mesh source")
+                return {"CANCELLED"}
+            try:
+                pieces = source.extract_island_pieces(context, src)
+            except RuntimeError as e:
+                self.report({"ERROR"}, str(e))
+                return {"CANCELLED"}
+            s.source_type = "OBJECT"
+            pc = _set_pieces(ob, "nmg_parts")
+            source.build_piece_collection(ob.name, pieces, ob.matrix_world.copy(), coll=pc)
+            self.report({"INFO"}, f"{len(pieces)} parts")
         elif self.kind == "VERTICES":
             if src is None or src.type != "MESH":
                 self.report({"ERROR"}, "Needs a mesh source")

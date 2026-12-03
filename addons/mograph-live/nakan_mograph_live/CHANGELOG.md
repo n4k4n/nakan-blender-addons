@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.2 — Every mesh deforms
+- **Apply** on any mesh is now Deform Vertices, loose parts included (eyes, buttons…).
+- New Generator **Parts**: one clone per loose part (the old behaviour for meshes with loose parts).
+- Noise **W** has no slider range anymore.
+
 ## 1.6.1 — Cleaner panel
 - Removed the explanatory notes from the sidebar; only status and errors remain as text.
 - The Apply button says what it will do ("Clone Each Part: Suzanne", "Deform Vertices: Cube"…).

@@ -448,6 +448,8 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
             kind = "Curve"
         elif s.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_vertices"):
             kind = "Vertices (Deform)"
+        elif s.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_parts"):
+            kind = "Parts"
         elif s.source_type == "OBJECT" and s.pieces_collection is not None and "nmg_native_key" in s.pieces_collection:
             kind = "Fracture"
         elif s.source_type == "OBJECT" and s.source_object is not None and s.source_object.modifiers.get("NMG Fracture"):
@@ -483,6 +485,7 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
             row = layout.row(align=True)
             row.operator("nakan_mograph.add_generator", text="Fracture", icon="MOD_EXPLODE").kind = "FRACTURE"
             row.operator("nakan_mograph.add_generator", text="Cloner", icon="MOD_PARTICLE_INSTANCE").kind = "CLONER"
+            row.operator("nakan_mograph.add_generator", text="Parts", icon="MESH_ICOSPHERE").kind = "PARTS"
         if _src.is_curve_source(s):
             layout.prop(s, "curve_points")
         if s.source_type == "TEXT":
