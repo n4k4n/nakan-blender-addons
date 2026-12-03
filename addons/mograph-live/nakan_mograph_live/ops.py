@@ -687,7 +687,7 @@ def _outliner_menu(self, context):
 # ------------------------------------------------------------------ Generators (depois do Apply)
 GENERATORS = [
     ("FRACTURE", "Fracture", "Breaks the source mesh into Voronoi pieces; the pieces become the clones", "MOD_EXPLODE", 0),
-    ("CLONER", "Cloner", "Puts an object (or a collection) on every vertex of the source", "MOD_PARTICLE_INSTANCE", 1),
+    ("CLONER", "Cloner", "Copies of the object in a row, grid, circle or honeycomb (like an Array / Matrix)", "MOD_PARTICLE_INSTANCE", 1),
     ("VERTICES", "Vertices (Deform)", "Back to the vertices of the source mesh: the effectors deform it",
      "VERTEXSEL", 2),
     ("PARTS", "Parts", "One clone per loose part of the source mesh", "MESH_ICOSPHERE", 5),
@@ -777,9 +777,16 @@ class NMG_OT_add_generator(bpy.types.Operator):
         if self.kind == "CLONER":
             if src is None:
                 return {"CANCELLED"}
+            _set_pieces(ob, None)
             s.source_type = "POINTS"
-            if s.clone_object is None and s.clone_collection is None:
-                self.report({"INFO"}, "Pick the object (or collection) to clone in Generator")
+            s.clone_mode = "OBJECT"
+            s.clone_object = src
+            s.clone_layout = "LINEAR"
+            d = max(src.dimensions) if max(src.dimensions) > 1e-6 else 1.0
+            s.lin_offset = (d * 1.2, 0.0, 0.0)
+            s.grid_spacing = (d * 1.2,) * 3
+            s.hex_spacing = d * 1.2
+            s.rad_radius = d * 2.0
         elif self.kind == "PARTS":
             if src is None or src.type != "MESH":
                 self.report({"ERROR"}, "Needs a mesh source")

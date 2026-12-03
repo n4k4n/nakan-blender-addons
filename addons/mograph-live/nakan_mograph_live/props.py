@@ -1,6 +1,6 @@
 """Propriedades salvas no .blend (toda a pilha fica no objeto de saída)."""
 import bpy
-from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
+from bpy.props import (IntVectorProperty, BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
 from bpy.types import PropertyGroup
 
@@ -598,6 +598,45 @@ class NMG_ObjectSettings(PropertyGroup):
     variant: EnumProperty(description="Which object of the collection goes on each point", name="Variation", items=VARIANT_ITEMS, update=_source_changed)
     variant_seed: IntProperty(name="Seed", default=0, update=_source_changed,
                               description="Seed of the random variation")
+    clone_layout: EnumProperty(name="Layout", default="POINTS", update=_source_changed,
+                               description="Where the clones go", items=[
+        ("LINEAR", "Linear", "In a row: each clone moves by Offset from the previous one", "IPO_LINEAR", 0),
+        ("GRID", "Grid", "A 3D grid of clones (Count on X, Y, Z; Spacing between them)", "MESH_GRID", 1),
+        ("RADIAL", "Radial", "In a circle around the center", "MESH_CIRCLE", 2),
+        ("HONEYCOMB", "Honeycomb", "A grid with every other row shifted by half (a hexagon pattern)", "MESH_ICOSPHERE", 3),
+        ("POINTS", "On Points", "On the points of the source object (mesh vertices, point cloud, curve points)",
+         "VERTEXSEL", 4),
+    ])
+    lin_count: IntProperty(name="Count", default=5, min=0, update=_source_changed, description="How many clones")
+    lin_offset: FloatVectorProperty(name="Offset", size=3, default=(0.0, 0.0, 1.0), subtype="TRANSLATION",
+                                    update=_source_changed, description="Distance from one clone to the next")
+    lin_rotation: FloatVectorProperty(name="Rotation Step", size=3, subtype="EULER", update=_source_changed,
+                                      description="Each clone turns this much more than the previous one")
+    lin_scale: FloatProperty(name="Scale Step", default=1.0, min=0.0, update=_source_changed,
+                             description="Each clone is this times the size of the previous one (1 = all equal)")
+    grid_count: IntVectorProperty(name="Count", size=3, default=(3, 3, 3), min=1, update=_source_changed,
+                                  description="Clones on X, Y and Z")
+    grid_spacing: FloatVectorProperty(name="Spacing", size=3, default=(1.0, 1.0, 1.0), subtype="TRANSLATION",
+                                      update=_source_changed, description="Distance between neighbours on X, Y and Z")
+    rad_count: IntProperty(name="Count", default=8, min=0, update=_source_changed, description="How many clones")
+    rad_radius: FloatProperty(name="Radius", default=2.0, subtype="DISTANCE", update=_source_changed,
+                              description="Size of the circle")
+    rad_plane: EnumProperty(name="Plane", default="XY", update=_source_changed, items=[
+        ("XY", "XY", "Circle lying flat (around Z)"), ("XZ", "XZ", "Standing circle (around Y)"),
+        ("YZ", "YZ", "Standing circle (around X)")], description="Which plane the circle lies on")
+    rad_start: FloatProperty(name="Start Angle", default=0.0, subtype="ANGLE", update=_source_changed,
+                             description="Where the first clone sits on the circle")
+    rad_end: FloatProperty(name="End Angle", default=6.28318531, subtype="ANGLE", update=_source_changed,
+                           description="Where the circle ends (360° = full circle)")
+    rad_align: BoolProperty(name="Align", default=True, update=_source_changed,
+                            description="Turns each clone to follow the circle")
+    hex_count: IntVectorProperty(name="Count", size=2, default=(5, 5), min=1, update=_source_changed,
+                                 description="Clones across and down")
+    hex_spacing: FloatProperty(name="Spacing", default=1.0, subtype="DISTANCE", update=_source_changed,
+                               description="Distance between neighbours")
+    hex_plane: EnumProperty(name="Plane", default="XY", update=_source_changed, items=[
+        ("XY", "XY", "Flat on the ground"), ("XZ", "XZ", "Standing, facing Y"), ("YZ", "YZ", "Standing, facing X")],
+        description="Which plane the pattern lies on")
     align_normal: BoolProperty(name="Align to Normal", default=False, update=_source_changed,
                                description="Turns each clone's Z to the normal (mesh vertices). Ignored when the points have a 'rotation' "
                                            "attribute")

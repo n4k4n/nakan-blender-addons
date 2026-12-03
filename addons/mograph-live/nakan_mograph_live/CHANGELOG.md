@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 — Cloner (Array / Matrix)
+- Generators > **Cloner** now copies the object itself, like the C4D Cloner: **Linear** (Count, Offset,
+  Rotation Step, Scale Step), **Grid** (Count X/Y/Z, Spacing), **Radial** (Count, Radius, Plane, Start/End
+  Angle, Align) and **Honeycomb**. The spacing starts from the object's size. **On Points** keeps the old
+  mode (clones on the source's vertices). The effectors act on the clones as usual.
+
 ## 1.6.5 — Real 4D noise, no slider limits
 - Noise **W** is now true 4D Perlin noise (effector and falloff): the pattern changes at an even pace,
   with no stops at whole numbers. Existing setups get a different (but similar) pattern.

@@ -566,14 +566,66 @@ def clone_targets(s):
     return [o for o in ordered_objects(s.clone_collection) if is_clonable(o)]
 
 
+_PLANE = {"XY": (0, 1, 2), "XZ": (0, 2, 1), "YZ": (1, 2, 0)}
+
+
+def _axis_quat(axis, ang):
+    """Quaternions de rotação `ang` (N,) em torno do eixo 0/1/2."""
+    q = np.zeros((len(ang), 4)); q[:, 0] = np.cos(ang * 0.5); q[:, 1 + axis] = np.sin(ang * 0.5)
+    return q
+
+
+def layout_points(s):
+    """Cloner: posições/rotações/escalas no espaço do objeto MoGraph (Linear, Grid, Radial, Honeycomb)."""
+    from .engine.quat import euler_xyz_to_quat
+    L = s.clone_layout
+    if L == "LINEAR":
+        n = int(s.lin_count); i = np.arange(n, dtype=np.float64)
+        pos = i[:, None] * np.asarray(s.lin_offset, float)[None]
+        rot = euler_xyz_to_quat(i[:, None] * np.asarray(s.lin_rotation, float)[None])
+        scl = np.repeat((float(s.lin_scale) ** i)[:, None], 3, 1)
+        return pos, rot, scl
+    if L == "GRID":
+        c = [max(int(v), 1) for v in s.grid_count]; sp = np.asarray(s.grid_spacing, float)
+        ax = [(np.arange(k) - (k - 1) * 0.5) * sp[j] for j, k in enumerate(c)]
+        gz, gy, gx = np.meshgrid(ax[2], ax[1], ax[0], indexing="ij")
+        pos = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], 1)
+        return pos, None, None
+    if L == "RADIAL":
+        n = int(s.rad_count)
+        a0, a1 = float(s.rad_start), float(s.rad_end)
+        full = abs(abs(a1 - a0) - 2 * np.pi) < 1e-4
+        ang = a0 + (a1 - a0) * (np.arange(n) / (n if full else max(n - 1, 1)))
+        u, v, w = _PLANE[s.rad_plane]
+        pos = np.zeros((n, 3)); pos[:, u] = np.cos(ang) * s.rad_radius; pos[:, v] = np.sin(ang) * s.rad_radius
+        if s.rad_plane == "XZ":
+            ang = -ang
+        rot = _axis_quat(w, ang) if s.rad_align else None
+        return pos, rot, None
+    if L == "HONEYCOMB":
+        cx, cy = (max(int(v), 1) for v in s.hex_count); d = float(s.hex_spacing)
+        j, i = np.meshgrid(np.arange(cy), np.arange(cx), indexing="ij")
+        x = (i + 0.5 * (j % 2)) * d; y = j * d * np.sqrt(3) / 2
+        x = x - x.mean(); y = y - y.mean()
+        u, v, _w = _PLANE[s.hex_plane]
+        pos = np.zeros((cx * cy, 3)); pos[:, u] = x.ravel(); pos[:, v] = y.ravel()
+        return pos, None, None
+    return None
+
+
 def _clones_from_points(out_ob, depsgraph):
     from .engine.quat import quat_to_matrix
     s = out_ob.nakan_mograph
     src = s.source_object
     coll = s.pieces_collection
     targets = clone_targets(s)
-    data = read_points(src, depsgraph) if src is not None else None
-    if not targets or data is None:
+    lay = layout_points(s) if s.clone_layout != "POINTS" else None
+    if lay is not None:
+        data = (lay[0], lay[1], lay[2], None, None, None)
+        read_points.last_attrs = {}
+    else:
+        data = read_points(src, depsgraph) if src is not None else None
+    if not targets or data is None or len(data[0]) == 0:
         return Clones(np.zeros((0, 3)), np.zeros(0)), []
     pos, rot, scl, idx, nrm, _gs = data
     n = len(pos)
@@ -599,7 +651,7 @@ def _clones_from_points(out_ob, depsgraph):
         rot = _z_to(nrm) if (s.align_normal and nrm is not None) else np.tile([1.0, 0.0, 0.0, 0.0], (n, 1))
     if scl is None:
         scl = np.ones((n, 3))
-    F = np.array(out_ob.matrix_world.inverted() @ src.matrix_world)
+    F = np.eye(4) if lay is not None else np.array(out_ob.matrix_world.inverted() @ src.matrix_world)
     M = np.zeros((n, 4, 4)); M[:, 3, 3] = 1
     M[:, :3, :3] = quat_to_matrix(rot) * scl[:, None, :]
     M[:, :3, 3] = pos

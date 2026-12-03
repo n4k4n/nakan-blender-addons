@@ -47,6 +47,22 @@ def draw_fracture(layout, settings, live_target=False):
 
 
 def draw_clone_settings(layout, st):
+    if hasattr(st, "clone_layout"):
+        layout.prop(st, "clone_layout", text="")
+        c = layout.column(align=True)
+        L = st.clone_layout
+        if L == "LINEAR":
+            c.prop(st, "lin_count"); c.prop(st, "lin_offset"); c.prop(st, "lin_rotation"); c.prop(st, "lin_scale")
+        elif L == "GRID":
+            c.prop(st, "grid_count"); c.prop(st, "grid_spacing")
+        elif L == "RADIAL":
+            c.prop(st, "rad_count"); c.prop(st, "rad_radius")
+            c.row(align=True).prop(st, "rad_plane", expand=True)
+            r = c.row(align=True); r.prop(st, "rad_start"); r.prop(st, "rad_end")
+            c.prop(st, "rad_align")
+        elif L == "HONEYCOMB":
+            c.prop(st, "hex_count"); c.prop(st, "hex_spacing")
+            c.row(align=True).prop(st, "hex_plane", expand=True)
     layout.row().prop(st, "clone_mode", expand=True)
     layout.prop(st, "clone_object" if st.clone_mode == "OBJECT" else "clone_collection", text="")
     if st.clone_mode == "COLLECTION":
@@ -54,7 +70,8 @@ def draw_clone_settings(layout, st):
         row.prop(st, "variant", text="")
         if st.variant == "RANDOM":
             row.prop(st, "variant_seed")
-    layout.prop(st, "align_normal")
+    if getattr(st, "clone_layout", "POINTS") == "POINTS":
+        layout.prop(st, "align_normal")
 
 
 def attribute_names(owner):
