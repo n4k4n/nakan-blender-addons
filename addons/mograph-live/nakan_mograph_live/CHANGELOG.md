@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2
+- New **Tracer and MoSpline** panel under Effectors: lists the Tracers and MoSplines of the MoGraph with their
+  main controls (End, Start, Thickness, Smooth, Closed / Length, Curl, Weight Attribute, Tube), show in
+  viewport/render, select and delete, plus buttons to create them. They stay separate objects (own material
+  and render), like in Cinema 4D.
+
 ## 1.4.1
 - Generating from a curve also creates the Tracer, so you see the line right away (the clones of a curve are
   invisible points).

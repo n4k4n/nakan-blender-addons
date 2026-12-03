@@ -466,6 +466,88 @@ def get_tracer():
     return t
 
 
+def generators_of(ob):
+    """Objetos Tracer/MoSpline que leem este MoGraph: [(objeto, 'TRACER'|'MOSPLINE', modificador)]."""
+    from . import gn_nodes
+    tr = bpy.data.node_groups.get(TRACER)
+    rd = bpy.data.node_groups.get(READER)
+    ms = bpy.data.node_groups.get(gn_nodes.MOSPLINE)
+    out = []
+    for o in bpy.data.objects:
+        if o == ob:
+            continue
+        for m in o.modifiers:
+            if m.type != "NODES" or m.node_group is None:
+                continue
+            nodes = m.node_group.nodes
+            groups = [n for n in nodes if n.bl_idname == "GeometryNodeGroup" and n.node_tree is not None]
+            reads = any(n.node_tree in (tr, rd) and "MoGraph Object" in n.inputs
+                        and n.inputs["MoGraph Object"].default_value == ob for n in groups)
+            if not reads:
+                continue
+            if tr is not None and any(n.node_tree == tr for n in groups):
+                out.append((o, "TRACER", m))
+            elif ms is not None and any(n.node_tree == ms for n in groups):
+                out.append((o, "MOSPLINE", m))
+            break
+    return out
+
+
+def mod_input(m, name):
+    """O valor de uma entrada exposta no modificador (para desenhar com layout.prop(x, 'value'))."""
+    for it in m.node_group.interface.items_tree:
+        if getattr(it, "item_type", "") == "SOCKET" and it.in_out == "INPUT" and it.name == name:
+            try:
+                return getattr(m.properties.inputs, it.identifier)
+            except Exception:
+                return None
+    return None
+
+
+class NMG_OT_generator_select(bpy.types.Operator):
+    bl_idname = "nakan_mograph.generator_select"
+    bl_label = "Select"
+    bl_description = "Selects this Tracer/MoSpline object (to give it a material, for example)"
+    bl_options = {"REGISTER", "UNDO"}
+    name: bpy.props.StringProperty(options={"HIDDEN"})
+
+    def execute(self, context):
+        o = bpy.data.objects.get(self.name)
+        if o is None:
+            return {"CANCELLED"}
+        for x in context.selected_objects:
+            x.select_set(False)
+        try:
+            o.hide_set(False)
+            o.select_set(True)
+            context.view_layer.objects.active = o
+        except RuntimeError:
+            self.report({"WARNING"}, "The object is not in this view layer")
+        return {"FINISHED"}
+
+
+class NMG_OT_generator_remove(bpy.types.Operator):
+    bl_idname = "nakan_mograph.generator_remove"
+    bl_label = "Delete"
+    bl_description = "Deletes this Tracer/MoSpline object"
+    bl_options = {"REGISTER", "UNDO"}
+    name: bpy.props.StringProperty(options={"HIDDEN"})
+
+    def execute(self, context):
+        o = bpy.data.objects.get(self.name)
+        if o is None:
+            return {"CANCELLED"}
+        ngs = [m.node_group for m in o.modifiers if m.type == "NODES" and m.node_group is not None]
+        data = o.data
+        bpy.data.objects.remove(o)
+        for ng in ngs:
+            if ng.users == 0:
+                bpy.data.node_groups.remove(ng)
+        if data is not None and data.users == 0 and isinstance(data, bpy.types.Curve):
+            bpy.data.curves.remove(data)
+        return {"FINISHED"}
+
+
 def expose_group_inputs(t, g, skip=()):
     """Copia as entradas do node group `g` para a interface da árvore `t` e liga do Group Input:
     os controles aparecem no painel do modificador (não só dentro do node)."""
@@ -517,7 +599,7 @@ class NMG_OT_add_tracer(bpy.types.Operator):
         output.link_helper(src, ob)
         ob.matrix_world = src.matrix_world
         ob.modifiers.new("Tracer", "NODES").node_group = t
-        self.report({"INFO"}, f"'{ob.name}': Smooth, Start/End, Closed and Thickness are in its modifier.")
+        self.report({"INFO"}, f"'{ob.name}': its settings are in the MoGraph panel (Tracer and MoSpline) and on its modifier.")
         return {"FINISHED"}
 
 
@@ -773,7 +855,8 @@ def _add_menu(self, context):
         self.layout.menu(NODE_MT_nakan_mograph.bl_idname, icon="MOD_PARTICLE_INSTANCE")
 
 
-classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_mospline, NMG_OT_add_group_node, NODE_MT_nakan_mograph)
+classes = (NMG_OT_add_marker, NMG_OT_add_reader, NMG_OT_add_tracer, NMG_OT_add_mospline, NMG_OT_generator_select,
+           NMG_OT_generator_remove, NMG_OT_add_group_node, NODE_MT_nakan_mograph)
 
 
 @bpy.app.handlers.persistent

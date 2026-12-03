@@ -568,6 +568,55 @@ class NMG_PT_effectors(_Sub, bpy.types.Panel):
             draw_effector(layout, s.effectors[s.effector_index])
 
 
+_GEN_CONTROLS = {
+    "TRACER": (("End", "Start"), ("Thickness",), ("Smooth", "Closed")),
+    "MOSPLINE": (("End", "Start"), ("Length", "Curl"), ("Weight Attribute",), ("Radius", "Tube")),
+}
+
+
+class NMG_PT_generators(_Sub, bpy.types.Panel):
+    bl_idname = "NMG_PT_generators"
+    bl_label = "Tracer and MoSpline"
+
+    def draw_header_preset(self, context):
+        row = self.layout.row(align=True)
+        row.operator("nakan_mograph.add_tracer", text="", icon="CURVE_BEZCURVE")
+        row.operator("nakan_mograph.add_mospline", text="", icon="CURVE_PATH")
+
+    def draw(self, context):
+        from . import marker
+        layout = self.layout
+        ob = active_output(context)
+        gens = marker.generators_of(ob)
+        if not gens:
+            row = layout.row(align=True)
+            row.operator("nakan_mograph.add_tracer", text="Tracer", icon="CURVE_BEZCURVE")
+            row.operator("nakan_mograph.add_mospline", text="MoSpline", icon="CURVE_PATH")
+            layout.label(text="Lines drawn from the clones (separate objects)", icon="INFO")
+            return
+        for gob, kind, m in gens:
+            box = layout.box()
+            row = box.row(align=True)
+            row.prop(m, "show_viewport", text="", emboss=False)
+            row.prop(m, "show_render", text="", emboss=False)
+            row.label(text=gob.name, icon="CURVE_BEZCURVE" if kind == "TRACER" else "CURVE_PATH")
+            row.operator("nakan_mograph.generator_select", text="", icon="RESTRICT_SELECT_OFF", emboss=False).name = gob.name
+            row.operator("nakan_mograph.generator_remove", text="", icon="X", emboss=False).name = gob.name
+            col = box.column(align=True)
+            missing = False
+            for names in _GEN_CONTROLS[kind]:
+                r = col.row(align=True)
+                for nm in names:
+                    v = marker.mod_input(m, nm)
+                    if v is None:
+                        missing = True
+                        continue
+                    r.prop(v, "value", text=nm)
+            if missing:
+                box.label(text="Older object: its settings are inside the node (recreate it to get them here)",
+                          icon="INFO")
+
+
 class NMG_PT_dynamics(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_dynamics"
     bl_label = "Dynamics"
@@ -633,8 +682,6 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         row.label(text="Output to Geometry Nodes", icon="NODETREE")
         row.prop(s, "output_points", text="Points Only")
         layout.operator("nakan_mograph.add_reader", icon="GEOMETRY_NODES")
-        layout.operator("nakan_mograph.add_tracer", icon="CURVE_BEZCURVE")
-        layout.operator("nakan_mograph.add_mospline", icon="CURVE_PATH")
         layout.prop(s, "trail_frames", icon="CON_FOLLOWPATH")
         col = layout.column(align=True)
         col.label(text="Viewport Display (render is always full)", icon="RESTRICT_VIEW_OFF")
@@ -653,10 +700,11 @@ class NMG_PT_output(_Sub, bpy.types.Panel):
         col = layout.column(align=True)
         col.label(text="The 'MoGraph Output (automatic)' modifier is", icon="MODIFIER")
         col.label(text="managed by the add-on: no need to edit it")
-        col.label(text="Empties and tracers go to the Helpers collection")
+        col.label(text="Empties, tracers and MoSplines go to the Helpers collection")
 
 
-classes = (NMG_PT_main, NMG_PT_generator, NMG_PT_effectors, NMG_PT_dynamics, NMG_PT_bake, NMG_PT_output)
+classes = (NMG_PT_main, NMG_PT_generator, NMG_PT_effectors, NMG_PT_generators, NMG_PT_dynamics, NMG_PT_bake,
+           NMG_PT_output)
 
 
 def register():
