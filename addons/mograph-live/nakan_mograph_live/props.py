@@ -418,7 +418,7 @@ class NMG_Effector(PropertyGroup):
                                   description="A float attribute (0–1) from your Geometry Nodes that multiplies this "
                                               "effector on each clone. Empty = off")
     # Group
-    group_size: IntProperty(name="Effectors", default=2, min=1, soft_max=10, update=_changed,
+    group_size: IntProperty(name="Effectors Below", default=2, min=1, soft_max=10, update=_changed,
                             description="How many effectors right below this one it controls")
     # ReEffector
     re_range: IntProperty(name="Effectors Above", default=0, min=0, soft_max=10, update=_changed,
@@ -600,7 +600,7 @@ class NMG_ObjectSettings(PropertyGroup):
         ("TEXT", "Text / Logo", "A text or logo split into letters, words, lines or islands"),
     ])
     text: PointerProperty(type=NMG_TextSettings)
-    curve_points: IntProperty(name="Points", default=64, min=2, soft_max=1000, update=_source_changed,
+    curve_points: IntProperty(name="Clones on Curve", default=64, min=2, soft_max=1000, update=_source_changed,
                               description="Curve source: how many clones, evenly spaced along the curve in its order")
     clone_mode: EnumProperty(name="Clone", items=CLONE_MODE_ITEMS, update=_source_changed)
     clone_object: PointerProperty(type=bpy.types.Object, name="Object", update=_source_changed,
@@ -622,7 +622,7 @@ class NMG_ObjectSettings(PropertyGroup):
     display_mode: EnumProperty(name="Display", items=DISPLAY_MODES, default="FULL", update=_display_changed,
                                description="How the clones look in the viewport. The render always shows the full "
                                            "pieces, and Read Clones / Clone Info keep reading the real clones")
-    display_percent: FloatProperty(name="Show", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+    display_percent: FloatProperty(name="Show %", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
                                    update=_display_changed,
                                    description="Shows only this share of the clones in the viewport (random, "
                                                "always the same ones). The render shows all of them")
@@ -669,7 +669,7 @@ class NMG_SceneSettings(PropertyGroup):
     ])
     text_split: EnumProperty(name="Split By", items=TEXT_SPLIT)
     text_fracture: BoolProperty(name="Fracture Each Part", default=False)
-    curve_points: IntProperty(name="Points", default=64, min=2, soft_max=1000,
+    curve_points: IntProperty(name="Clones on Curve", default=64, min=2, soft_max=1000,
                               description="Curve: how many clones, evenly spaced along the curve in its order")
     clone_mode: EnumProperty(name="Clone", items=CLONE_MODE_ITEMS)
     clone_object: PointerProperty(type=bpy.types.Object, name="Object")

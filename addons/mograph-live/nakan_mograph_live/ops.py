@@ -601,19 +601,19 @@ class NMG_OT_realize(bpy.types.Operator):
 def detect_source(ob, depsgraph):
     """O que o Apply vai fazer com este objeto: (tipo do Generate, texto para o painel)."""
     if ob is None:
-        return None, "Select an object (for a collection: right-click it in the Outliner > MoGraph Apply)"
+        return None, "Select an object or right-click a collection"
     if ob.nakan_mograph.is_output:
-        return None, "This is already a MoGraph"
+        return None, "Already a MoGraph"
     if ob.type == "FONT":
-        return "TEXT", "Text: split into letters (change it after)"
+        return "TEXT", "Clone Each Letter"
     if source.has_instances(ob, depsgraph):
         from . import marker
         m = marker.gn_modifier(ob)
         if m is not None and marker.has_marker(m.node_group):
-            return "OBJECT", "Geometry Nodes with MoGraph Mark: the marked instances"
-        return "OBJECT", "Instances of its Geometry Nodes"
+            return "OBJECT", "Clone Marked Instances"
+        return "OBJECT", "Clone Each Instance"
     if ob.type == "CURVE":
-        return "OBJECT", "Curve: one clone per point along it (+ Tracer)"
+        return "OBJECT", "Clone Along Curve"
     if ob.type == "MESH":
         ev = ob.evaluated_get(depsgraph)
         me = ev.to_mesh()
@@ -622,9 +622,9 @@ def detect_source(ob, depsgraph):
         finally:
             ev.to_mesh_clear()
         if n > 1:
-            return "OBJECT", "Mesh with loose parts: one clone per part"
-        return "OBJECT", "Mesh: each vertex is a clone, the effectors deform it"
-    return "OBJECT", "Object"
+            return "OBJECT", "Clone Each Part"
+        return "OBJECT", "Deform Vertices"
+    return "OBJECT", "Clone Object"
 
 
 class NMG_OT_apply(bpy.types.Operator):

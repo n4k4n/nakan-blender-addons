@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1 — Cleaner panel
+- Removed the explanatory notes from the sidebar; only status and errors remain as text.
+- The Apply button says what it will do ("Clone Each Part: Suzanne", "Deform Vertices: Cube"…).
+- Clearer names: "Add Effector" button when the stack is empty, "Clones on Curve", "Effectors Below"
+  (Group), "Show %", "Projection Empty".
+
 ## 1.6.0 — Apply, vertices as clones, Generators, nothing runs on time by itself
 - **Apply** replaces the source menu and Generate: it picks the source by itself (Geometry Nodes instances,
   MoGraph Mark, a text, a curve, a mesh with loose parts, or a one-piece mesh). Collections: right-click
