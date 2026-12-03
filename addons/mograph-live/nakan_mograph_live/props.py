@@ -107,8 +107,7 @@ class NMG_ExplosionSettings(PropertyGroup):
         ("RADIAL", "Radial", "Moves away from the center, proportional to the distance"),
         ("LINEAR", "Linear", "Each axis becomes a fixed direction"),
     ])
-    explode: FloatProperty(name="Explode", default=0.0, soft_min=0.0, soft_max=2.0,
-                           step=1, update=_changed, subtype="DISTANCE",
+    explode: FloatProperty(name="Explode", default=0.0, step=1, update=_changed, subtype="DISTANCE",
                            description="How far the clones move apart")
     x_axis: EnumProperty(description="Direction the X axis pushes", name="X Axis", items=AXIS_ITEMS, update=_changed)
     y_axis: EnumProperty(description="Direction the Y axis pushes", name="Y Axis", items=AXIS_ITEMS, update=_changed)
@@ -127,8 +126,7 @@ class NMG_ExplosionSettings(PropertyGroup):
                               description="Random variation of the distance per clone")
     random_seed: IntProperty(name="Random Seed", default=0, update=_changed,
                              description="Seed of the random values")
-    random_rotation: FloatProperty(name="Random Rotation", default=0.0, min=0.0, soft_max=3.1416,
-                                   subtype="ANGLE", update=_changed,
+    random_rotation: FloatProperty(name="Random Rotation", default=0.0, min=0.0, subtype="ANGLE", update=_changed,
                                    description="Maximum random rotation per axis")
 
 
@@ -188,12 +186,12 @@ class NMG_Falloff(PropertyGroup):
         ("MULTIPLY", "Multiply", "Multiplies (intersection)"),
         ("MIN", "Min", "Lowest weight"),
     ])
-    weight: FloatProperty(description="How much this layer counts (0 = off, 1 = full)", name="Weight", default=1.0, min=0.0, soft_max=1.0, subtype="FACTOR", update=_changed)
-    noise_scale: FloatProperty(description="Size of the noise blobs (bigger = larger, smoother areas)", name="Scale", default=1.0, min=0.001, soft_max=10.0, update=_changed)
+    weight: FloatProperty(description="How much this layer counts (0 = off, 1 = full)", name="Weight", default=1.0, min=0.0, subtype="FACTOR", update=_changed)
+    noise_scale: FloatProperty(description="Size of the noise blobs (bigger = larger, smoother areas)", name="Scale", default=1.0, min=0.001, update=_changed)
     noise_w: FloatProperty(name="W", default=0.0, update=_changed,
                            description="Fourth dimension of the noise: changes its pattern in place (no sliding). "
                                        "Drag it, or keyframe it to animate")
-    noise_speed: FloatProperty(name="Speed", default=0.0, soft_min=0.0, soft_max=5.0, update=_changed,
+    noise_speed: FloatProperty(name="Speed", default=0.0, update=_changed,
                                description="Noise animation per frame (0 = still)")
     noise_seed: IntProperty(description="Another random pattern", name="Seed", default=0, update=_changed)
     # Fields (Fase 11)
@@ -213,25 +211,25 @@ class NMG_Falloff(PropertyGroup):
         ("CURVE", "Curve", "Your own curve: draw how the weight goes from 0 to 1"),
     ])
     curve_key: StringProperty(options={"HIDDEN"}, description="Where the drawn curve of this layer is stored")
-    steps: IntProperty(description="Number of steps or waves", name="Steps", default=4, min=1, soft_max=20, update=_changed)
-    out_min: FloatProperty(name="Min", default=0.0, soft_min=-1.0, soft_max=1.0, update=_changed,
+    steps: IntProperty(description="Number of steps or waves", name="Steps", default=4, min=1, update=_changed)
+    out_min: FloatProperty(name="Min", default=0.0, update=_changed,
                            description="Output weight where the layer gives 0")
-    out_max: FloatProperty(name="Max", default=1.0, soft_min=0.0, soft_max=2.0, update=_changed,
+    out_max: FloatProperty(name="Max", default=1.0, update=_changed,
                            description="Output weight where the layer gives 1")
     show_remap: BoolProperty(description="Reshape the weight: contour and output range", name="Remap", default=False)
     geo_mode: EnumProperty(description="Volume: inside the object. Surface: close to its skin, on both sides", name="Mode", update=_changed, items=[
         ("VOLUME", "Volume", "Inside the object = 1; falls to 0 at Distance outside"),
         ("SURFACE", "Surface", "Near the surface = 1, on both sides; falls to 0 at Distance"),
     ])
-    distance: FloatProperty(name="Distance", default=0.3, min=0.0001, soft_max=5.0, subtype="DISTANCE",
+    distance: FloatProperty(name="Distance", default=0.3, min=0.0001, subtype="DISTANCE",
                             update=_changed, description="Width of the soft edge from the surface")
     cascade_start: FloatProperty(name="Start", default=1.0, step=100, update=_changed,
                                  description="Frame where the first clone starts")
-    cascade_spacing: FloatProperty(name="Spacing", default=2.0, soft_min=0.0, soft_max=30.0, step=100,
+    cascade_spacing: FloatProperty(name="Spacing", default=2.0, step=100,
                                    update=_changed,
                                    description="Frames between the start of one clone and the next. Less than Duration = the moves overlap; "
                                                "equal = one at a time")
-    cascade_duration: FloatProperty(name="Duration", default=12.0, min=0.01, soft_max=120.0, step=100,
+    cascade_duration: FloatProperty(name="Duration", default=12.0, min=0.01, step=100,
                                     update=_changed, description="Frames each clone takes to go from 0 to 1")
     cascade_mode: EnumProperty(description="Offset: a slider. Frames: on the timeline (older files)", name="Timing", update=_changed, default="FRAMES", items=[
         ("OFFSET", "Offset", "A slider (0–1) moves the cascade: see it while you drag, keyframe it to animate"),
@@ -249,9 +247,9 @@ class NMG_Falloff(PropertyGroup):
                          description="Radial: how far the wipe goes around, from the Empty's X axis (animate 0→360°)")
     paint_key: StringProperty(name="Paint Map", default="", options={"HIDDEN"},
                               description="Where the painted weights are stored on the MoGraph object")
-    ring: FloatProperty(name="Ring", default=0.25, min=0.001, soft_max=1.0, update=_changed,
+    ring: FloatProperty(name="Ring", default=0.25, min=0.001, update=_changed,
                         description="Torus: thickness of the tube (radius, in the Empty's size)")
-    length: FloatProperty(name="Length", default=1.0, min=0.0, soft_max=5.0, update=_changed,
+    length: FloatProperty(name="Length", default=1.0, min=0.0, update=_changed,
                           description="Capsule: half the length of the straight part (in the Empty's size)")
     vertex_group: StringProperty(name="Vertex Group", default="", update=_changed,
                                  description="Vertex group of the mesh whose weight the clones take (nearest vertex)")
@@ -314,8 +312,8 @@ class NMG_Effector(PropertyGroup):
     uniform_scale: BoolProperty(name="Uniform Scale", default=True, update=_uniform_changed,
                                 description="Locked: one value for X, Y and Z. Unlock to set each axis")
     seed: IntProperty(description="Another random pattern", name="Seed", default=0, update=_changed)
-    noise_scale: FloatProperty(description="Size of the noise blobs (bigger = neighbours move together)", name="Noise Scale", default=1.0, min=0.001, soft_max=10.0, update=_changed)
-    noise_speed: FloatProperty(name="Speed", default=0.5, soft_min=0.0, soft_max=5.0, update=_changed,
+    noise_scale: FloatProperty(description="Size of the noise blobs (bigger = neighbours move together)", name="Noise Scale", default=1.0, min=0.001, update=_changed)
+    noise_speed: FloatProperty(name="Speed", default=0.5, update=_changed,
                                description="Moves the noise through space (it slides)")
     noise_w: FloatProperty(name="W", default=0.0, update=_changed,
                            description="Fourth dimension of the noise: changes its pattern in place (no sliding). "
@@ -342,11 +340,11 @@ class NMG_Effector(PropertyGroup):
     image: PointerProperty(description="Image whose brightness drives the effector (white = full)", type=bpy.types.Image, name="Image", update=_image_changed)
     target_axis: EnumProperty(description="Which axis of the clone points at the target or along the curve", name="Axis", update=_changed, items=[
         ("Z", "+Z", ""), ("Y", "+Y", ""), ("X", "+X", ""), ("-Z", "−Z", ""), ("-Y", "−Y", ""), ("-X", "−X", "")])
-    attract: FloatProperty(name="Attract", default=0.0, soft_min=-1.0, soft_max=1.0, update=_changed,
+    attract: FloatProperty(name="Attract", default=0.0, update=_changed,
                            description="Pulls the clones towards the target (negative pushes)")
     delay: FloatProperty(name="Delay", default=0.7, min=0.0, max=0.99, subtype="FACTOR", update=_changed,
                          description="How much the clone lags behind each frame (0 = no lag)")
-    stiffness: FloatProperty(name="Stiffness", default=0.2, min=0.001, soft_max=1.0, update=_changed,
+    stiffness: FloatProperty(name="Stiffness", default=0.2, min=0.001, update=_changed,
                              description="Strength of the spring pulling towards the target")
     damping: FloatProperty(name="Damping", default=0.15, min=0.0, max=1.0, subtype="FACTOR",
                            update=_changed, description="Spring brake (high = no wobble)")
@@ -354,7 +352,7 @@ class NMG_Effector(PropertyGroup):
     affect_rot: BoolProperty(description="Changes the rotation of the clones", name="Rotation", default=True, update=_changed)
     affect_scale: BoolProperty(description="Changes the scale of the clones", name="Scale", default=True, update=_changed)
     # Push Apart
-    distance: FloatProperty(name="Distance", default=0.0, min=0.0, soft_max=1.0, step=1, subtype="DISTANCE",
+    distance: FloatProperty(name="Distance", default=0.0, min=0.0, step=1, subtype="DISTANCE",
                             update=_changed,
                             description="Gap between the clones. 0 = as they are; higher pushes them all apart (explosion)")
     x_axis: EnumProperty(description="Push along X", name="X", items=AXIS_ITEMS, update=_changed)
@@ -366,7 +364,7 @@ class NMG_Effector(PropertyGroup):
     collision: EnumProperty(description="Shape used to tell when two clones touch", name="Collision", update=_changed, items=[
         ("HULL", "Shape (hull)", "Uses each clone's real shape (convex hull): accurate"),
         ("SPHERE", "Sphere", "Each clone becomes a sphere: faster for thousands of loose objects")])
-    iterations: IntProperty(name="Max Iterations", default=300, min=1, soft_max=2000, update=_changed,
+    iterations: IntProperty(name="Max Iterations", default=300, min=1, update=_changed,
                             description="Maximum iterations (stops on its own when it reaches the Distance)")
     stabilize: FloatProperty(name="Stabilize", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
                              description="Removes jitter between frames (starts from the previous solution, with damping)")
@@ -385,7 +383,7 @@ class NMG_Effector(PropertyGroup):
                                 description="Where the first clone sits on the curve (0–1)")
     spline_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_changed,
                               description="Where the last clone sits on the curve (0–1)")
-    spline_offset: FloatProperty(name="Offset", default=0.0, soft_min=-1.0, soft_max=1.0, update=_changed,
+    spline_offset: FloatProperty(name="Offset", default=0.0, update=_changed,
                                  description="Slides every clone along the curve (1 = the whole length). Animate it to "
                                              "make them travel; on a closed curve they loop")
     spline_align: BoolProperty(name="Follow Curve", default=True, update=_changed,
@@ -398,27 +396,27 @@ class NMG_Effector(PropertyGroup):
     ])
     sound_start: IntProperty(name="Start Frame", default=1, update=_changed,
                              description="Frame where the sound starts (like a strip in the Sequencer)")
-    sound_gain: FloatProperty(name="Gain", default=1.0, min=0.0, soft_max=4.0, update=_changed,
+    sound_gain: FloatProperty(name="Gain", default=1.0, min=0.0, update=_changed,
                               description="Multiplies the level before it is clipped to 0–1")
-    sound_floor: FloatProperty(name="Floor (dB)", default=-50.0, soft_min=-90.0, max=-1.0, update=_changed,
+    sound_floor: FloatProperty(name="Floor (dB)", default=-50.0, max=-1.0, update=_changed,
                                description="Sounds quieter than this give 0")
-    freq_low: FloatProperty(name="Low", default=40.0, min=1.0, soft_max=2000.0, update=_changed,
+    freq_low: FloatProperty(name="Low", default=40.0, min=1.0, update=_changed,
                             description="Lowest frequency (Hz) of the spectrum")
-    freq_high: FloatProperty(name="High", default=8000.0, min=10.0, soft_max=20000.0, update=_changed,
+    freq_high: FloatProperty(name="High", default=8000.0, min=10.0, update=_changed,
                              description="Highest frequency (Hz) of the spectrum")
     sound_smooth: FloatProperty(name="Smooth", default=0.3, min=0.0, max=0.95, subtype="FACTOR", update=_changed,
                                 description="Averages with the previous frames so the clones don't flicker")
     # Volume
-    volume_edge: FloatProperty(name="Edge", default=0.1, min=0.0001, soft_max=2.0, subtype="DISTANCE", update=_changed,
+    volume_edge: FloatProperty(name="Edge", default=0.1, min=0.0001, subtype="DISTANCE", update=_changed,
                                description="Soft edge outside the mesh: the weight falls to 0 at this distance")
     strength_attr: StringProperty(name="Strength Attribute", default="", update=_changed,
                                   description="A float attribute (0–1) from your Geometry Nodes that multiplies this "
                                               "effector on each clone. Empty = off")
     # Group
-    group_size: IntProperty(name="Effectors Below", default=2, min=1, soft_max=10, update=_changed,
+    group_size: IntProperty(name="Effectors Below", default=2, min=1, update=_changed,
                             description="How many effectors right below this one it controls")
     # ReEffector
-    re_range: IntProperty(name="Effectors Above", default=0, min=0, soft_max=10, update=_changed,
+    re_range: IntProperty(name="Effectors Above", default=0, min=0, update=_changed,
                           description="How many effectors right above it it undoes (0 = all of them)")
     falloffs: CollectionProperty(type=NMG_Falloff)
     falloff_index: IntProperty()
@@ -427,7 +425,7 @@ class NMG_Effector(PropertyGroup):
 class NMG_PushApartSettings(PropertyGroup):
     enabled: BoolProperty(name="Push Apart", default=True, update=_changed,
                           description="Turns Push Apart on or off")
-    distance: FloatProperty(name="Distance", default=0.0, min=0.0, soft_max=1.0, step=1,
+    distance: FloatProperty(name="Distance", default=0.0, min=0.0, step=1,
                             subtype="DISTANCE", update=_changed,
                             description="Gap between the clones. 0 = as they are; higher pushes them all apart (works as an explosion)")
     x_axis: EnumProperty(name="X", items=AXIS_ITEMS, update=_changed,
@@ -442,8 +440,7 @@ class NMG_PushApartSettings(PropertyGroup):
                                update=_changed, description="Weight of the movement on Y")
     z_influence: FloatProperty(name="Z Influence", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
                                update=_changed, description="Weight of the movement on Z")
-    random_rotation: FloatProperty(name="Random Rotation", default=0.0, min=0.0, soft_max=3.1416,
-                                   subtype="ANGLE", update=_changed,
+    random_rotation: FloatProperty(name="Random Rotation", default=0.0, min=0.0, subtype="ANGLE", update=_changed,
                                    description="Random rotation per clone (Push Apart pulls them loose)")
     random_seed: IntProperty(name="Seed", default=0, update=_changed,
                              description="Seed of the random rotation")
@@ -452,7 +449,7 @@ class NMG_PushApartSettings(PropertyGroup):
         ("HULL", "Shape (hull)", "Uses each clone's real shape (convex hull): accurate"),
         ("SPHERE", "Sphere", "Each clone becomes a sphere: faster for thousands of loose objects"),
     ])
-    iterations: IntProperty(name="Max Iterations", default=300, min=1, soft_max=2000, update=_changed,
+    iterations: IntProperty(name="Max Iterations", default=300, min=1, update=_changed,
                             description="Maximum iterations (Push Apart stops on its own when it reaches the Distance)")
     stabilize: FloatProperty(name="Stabilize", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
                              update=_changed,
@@ -475,7 +472,7 @@ class NMG_PushApartSettings(PropertyGroup):
 class NMG_DynamicsSettings(PropertyGroup):
     enabled: BoolProperty(name="Dynamics", default=False, update=_changed,
                           description="Pieces fall with gravity, bounce on the floor and collide with each other")
-    gravity: FloatProperty(name="Gravity", default=9.81, soft_min=0.0, soft_max=30.0, update=_changed,
+    gravity: FloatProperty(name="Gravity", default=9.81, update=_changed,
                            description="Acceleration towards world −Z (m/s²)")
     floor: BoolProperty(description="Clones land on a floor", name="Floor", default=True, update=_changed)
     floor_height: FloatProperty(name="Floor Height", default=0.0, subtype="DISTANCE", update=_changed,
@@ -484,22 +481,21 @@ class NMG_DynamicsSettings(PropertyGroup):
                                   description="Floor plane: uses the object's position and local Z axis")
     bounce: FloatProperty(description="How much they bounce off the floor and each other", name="Bounce", default=0.3, min=0.0, max=1.0, subtype="FACTOR", update=_changed)
     friction: FloatProperty(description="How quickly they stop sliding", name="Friction", default=0.4, min=0.0, max=1.0, subtype="FACTOR", update=_changed)
-    drag: FloatProperty(name="Drag", default=0.1, min=0.0, soft_max=2.0, update=_changed,
+    drag: FloatProperty(name="Drag", default=0.1, min=0.0, update=_changed,
                         description="Air resistance")
-    inherit: FloatProperty(name="Inherit Velocity", default=1.0, min=0.0, soft_max=2.0, update=_changed,
+    inherit: FloatProperty(name="Inherit Velocity", default=1.0, min=0.0, update=_changed,
                            description="Initial velocity from the motion of the effectors/Push Apart")
-    explode_speed: FloatProperty(name="Explosion", default=0.0, soft_min=0.0, soft_max=10.0, update=_changed,
+    explode_speed: FloatProperty(name="Explosion", default=0.0, update=_changed,
                                  description="Initial velocity away from the center (m/s)")
-    random_speed: FloatProperty(description="Random extra speed per clone when it is released", name="Random Velocity", default=0.0, min=0.0, soft_max=10.0,
-                                update=_changed)
-    spin: FloatProperty(name="Spin", default=0.0, min=0.0, soft_max=20.0, update=_changed,
+    random_speed: FloatProperty(description="Random extra speed per clone when it is released", name="Random Velocity", default=0.0, min=0.0, update=_changed)
+    spin: FloatProperty(name="Spin", default=0.0, min=0.0, update=_changed,
                         description="Initial random spin (rad/s)")
     seed: IntProperty(description="Another random pattern", name="Seed", default=0, update=_changed)
     collide: BoolProperty(description="Clones bump into each other (slower)", name="Collision Between Pieces", default=True, update=_changed)
-    collide_iterations: IntProperty(description="Collision accuracy (higher = fewer overlaps, slower)", name="Collision Iterations", default=6, min=1, soft_max=30, update=_changed)
-    substeps: IntProperty(name="Substeps", default=2, min=1, soft_max=10, update=_changed,
+    collide_iterations: IntProperty(description="Collision accuracy (higher = fewer overlaps, slower)", name="Collision Iterations", default=6, min=1, update=_changed)
+    substeps: IntProperty(name="Substeps", default=2, min=1, update=_changed,
                           description="Steps per frame (more = more stable, slower)")
-    sleep_speed: FloatProperty(name="Sleep Below", default=0.05, min=0.0, soft_max=1.0, update=_changed,
+    sleep_speed: FloatProperty(name="Sleep Below", default=0.05, min=0.0, update=_changed,
                                description="Speed below which a piece stops and freezes")
     falloffs: CollectionProperty(type=NMG_Falloff)
     falloff_index: IntProperty()
@@ -521,21 +517,19 @@ def _fracture_props(update):
             ("RANDOM", "Random", "Random seeds in the volume"),
             ("GRID", "Grid", "Seeds on a grid (use Jitter to vary them)")]),
         "stretch": FloatVectorProperty(name="Stretch", size=3, default=(1.0, 1.0, 1.0), min=0.01,
-                                       soft_max=5.0, update=update,
+                                       update=update,
                                        description="Stretches the cells per axis (elongated pieces)"),
-        "voxel_size": FloatProperty(name="Remesh Voxel", default=0.05, min=0.0005, soft_max=0.2,
-                                    subtype="DISTANCE", update=update,
+        "voxel_size": FloatProperty(name="Remesh Voxel", default=0.05, min=0.0005, subtype="DISTANCE", update=update,
                                     description="Voxel size for Watertight"),
         "seeds_object": PointerProperty(type=bpy.types.Object, name="Seeds From", update=update,
                                         description="Guided fracture: uses this object's vertices as seeds (e.g. impact points)"),
-        "cell_size": FloatProperty(name="Cell Size", default=0.4, min=0.001, soft_min=0.05, soft_max=2.0,
-                                   subtype="DISTANCE", update=update, description="Average size of the pieces"),
+        "cell_size": FloatProperty(name="Cell Size", default=0.4, min=0.001, subtype="DISTANCE", update=update, description="Average size of the pieces"),
         "seed": IntProperty(name="Seed", default=0, update=update, description="Seed of the piece distribution"),
         "jitter": FloatProperty(name="Jitter", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=update,
                                 description="Irregularity of the distribution"),
-        "gap": FloatProperty(name="Gap", default=0.0, min=0.0, soft_max=0.1, subtype="DISTANCE", update=update,
+        "gap": FloatProperty(name="Gap", default=0.0, min=0.0, subtype="DISTANCE", update=update,
                              description="Space between the pieces"),
-        "max_pieces": IntProperty(name="Max Pieces", default=150, min=1, soft_max=2000, update=update,
+        "max_pieces": IntProperty(name="Max Pieces", default=150, min=1, update=update,
                                   description="Piece limit (protects against long calculations)"),
         "solver": EnumProperty(name="Solver", update=update, items=[
             ("EXACT", "Exact", "Accurate; slow on dense or open meshes"),
@@ -545,19 +539,17 @@ def _fracture_props(update):
         "inner_material": IntProperty(name="Inner Material", default=1, min=0, update=update,
                                       description="Material slot of the cut faces (0 = first)"),
         # detalhes da fratura
-        "detail": FloatProperty(name="Cut Noise", default=0.0, soft_min=-0.2, soft_max=0.2,
-                                subtype="DISTANCE", update=update,
+        "detail": FloatProperty(name="Cut Noise", default=0.0, subtype="DISTANCE", update=update,
                                 description="Makes the inner faces wavy (0 = flat cuts). A bump on one piece fits the dent in its neighbor"),
-        "detail_scale": FloatProperty(name="Noise Scale", default=0.2, min=0.001, soft_max=2.0,
-                                      subtype="DISTANCE", update=update,
+        "detail_scale": FloatProperty(name="Noise Scale", default=0.2, min=0.001, subtype="DISTANCE", update=update,
                                       description="Size of the cut waves"),
         "detail_res": IntProperty(name="Resolution", default=2, min=0, max=6, update=update,
                                   description="Subdivision of the inner faces (each level ×4 polygons on the cut)"),
-        "clusters": IntProperty(name="Cluster Cells", default=1, min=1, soft_max=20, update=update,
+        "clusters": IntProperty(name="Cluster Cells", default=1, min=1, update=update,
                                 description="Joins neighboring cells into larger, irregular pieces (average cells per piece; 1 = off)"),
         "density_object": PointerProperty(type=bpy.types.Object, name="Concentrate At", update=update,
                                           description="Smaller pieces near this object (impact point). Cell Size applies at the center"),
-        "density_radius": FloatProperty(name="Radius", default=1.0, min=0.001, soft_max=10.0, subtype="DISTANCE",
+        "density_radius": FloatProperty(name="Radius", default=1.0, min=0.001, subtype="DISTANCE",
                                         update=update, description="How far the concentration reaches"),
         "density_min": FloatProperty(name="Far Density", default=0.1, min=0.001, max=1.0, subtype="FACTOR",
                                      update=update,
@@ -583,8 +575,7 @@ class NMG_TextSettings(PropertyGroup):
     fracture_parts: BoolProperty(name="Fracture Each Part", default=False, update=_fracture_changed,
                                  description="Breaks each letter/word into Voronoi pieces (uses the fracture Cell Size and Max Pieces, per "
                                              "part)")
-    preset_duration: IntProperty(name="Duration", default=40, min=2, soft_max=300,
-                                 description="Transition Frames")
+    preset_duration: IntProperty(name="Duration", default=40, min=2, description="Transition Frames")
     preset_start: IntProperty(name="Start", default=1, description="Frame where the transition starts")
 
 
@@ -597,7 +588,7 @@ class NMG_ObjectSettings(PropertyGroup):
         ("TEXT", "Text / Logo", "A text or logo split into letters, words, lines or islands"),
     ])
     text: PointerProperty(type=NMG_TextSettings)
-    curve_points: IntProperty(name="Clones on Curve", default=64, min=2, soft_max=1000, update=_source_changed,
+    curve_points: IntProperty(name="Clones on Curve", default=64, min=2, update=_source_changed,
                               description="Curve source: how many clones, evenly spaced along the curve in its order")
     clone_mode: EnumProperty(description="Clone one object or the objects of a collection", name="Clone", items=CLONE_MODE_ITEMS, update=_source_changed)
     clone_object: PointerProperty(type=bpy.types.Object, name="Object", update=_source_changed,
@@ -613,7 +604,7 @@ class NMG_ObjectSettings(PropertyGroup):
     output_points: BoolProperty(name="Output Points Only", default=False, update=_output_changed,
                                 description="Instead of instances, the MoGraph object outputs points with the rotation, scale and piece_index"
                                             " attributes, for another Geometry Nodes tree to instance")
-    trail_frames: IntProperty(name="Trail Frames", default=0, min=0, soft_max=60, max=500, update=_trail_changed,
+    trail_frames: IntProperty(name="Trail Frames", default=0, min=0, update=_trail_changed,
                               description="Adds one curve per clone through its last positions (a motion trail). "
                                           "Read them in Geometry Nodes with Read Clones > Trails. 0 = off")
     display_mode: EnumProperty(name="Display", items=DISPLAY_MODES, default="FULL", update=_display_changed,
@@ -666,8 +657,7 @@ class NMG_SceneSettings(PropertyGroup):
     ])
     text_split: EnumProperty(description="What each clone is: a letter, a word or a line", name="Split By", items=TEXT_SPLIT)
     text_fracture: BoolProperty(description="Breaks each letter into pieces", name="Fracture Each Part", default=False)
-    curve_points: IntProperty(name="Clones on Curve", default=64, min=2, soft_max=1000,
-                              description="Curve: how many clones, evenly spaced along the curve in its order")
+    curve_points: IntProperty(name="Clones on Curve", default=64, min=2, description="Curve: how many clones, evenly spaced along the curve in its order")
     clone_mode: EnumProperty(description="Clone one object or the objects of a collection", name="Clone", items=CLONE_MODE_ITEMS)
     clone_object: PointerProperty(description="Object put on every point", type=bpy.types.Object, name="Object")
     clone_collection: PointerProperty(description="Collection whose objects go on the points", type=bpy.types.Collection, name="Collection")

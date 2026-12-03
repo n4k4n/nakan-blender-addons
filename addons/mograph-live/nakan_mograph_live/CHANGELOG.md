@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.5 — Real 4D noise, no slider limits
+- Noise **W** is now true 4D Perlin noise (effector and falloff): the pattern changes at an even pace,
+  with no stops at whole numbers. Existing setups get a different (but similar) pattern.
+- Slider ranges removed from every setting except Strength (Push Apart Distance, Noise Scale, Gravity,
+  Max Pieces, Trail Frames…). Only physical limits stay (no negative sizes, 0–1 factors).
+
 ## 1.6.4 — Menu tooltips, fixed panel order
 - Hovering an item in the effector, falloff and Generators menus now shows what that item does (before,
   every item showed the generic "Adds an effector…").

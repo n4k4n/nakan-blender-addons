@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_mograph_live"
-version = "1.6.4"
+version = "1.6.5"
 name = "Nakan MoGraph Live"
 tagline = "Cinema 4D style MoGraph: live fracture, effectors and bake"
 maintainer = "Nakan <alansueji@gmail.com>"

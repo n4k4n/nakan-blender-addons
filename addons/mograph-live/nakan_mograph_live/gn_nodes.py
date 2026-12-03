@@ -312,7 +312,7 @@ def get_mospline():
     _socket(t, "Start", S + "Float", desc="Where the curve starts (0–1)", default=0.0, mn=0.0, mx=1.0, subtype="FACTOR")
     _socket(t, "End", S + "Float", desc="Where the curve ends (0–1). Animate 0→1 to grow", default=1.0, mn=0.0,
             mx=1.0, subtype="FACTOR")
-    _socket(t, "Resolution", S + "Int", desc="Points per curve", default=24, mn=1, mx=512)
+    _socket(t, "Resolution", S + "Int", desc="Points per curve", default=24, mn=1)
     _socket(t, "Direction", S + "Vector", desc="Turns the growth direction (the clone's local Z) by this rotation",
             subtype="EULER")
     _socket(t, "Curl", S + "Float", desc="Bends each curve by this angle in total (around its local X)",

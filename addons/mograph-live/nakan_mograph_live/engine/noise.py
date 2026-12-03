@@ -88,13 +88,108 @@ def noise3(pts, scale=1.0, seed=0, time=0.0, use_numba=True):
     return perlin3(q[:, 0] + time * 0.37, q[:, 1] + time * 0.21, q[:, 2] + time * 0.53, seed)
 
 
+# ------------------------------------------------------------------ 4D (W)
+_G4 = np.array([[a, b, c, 0] for a in (1, -1) for b in (1, -1) for c in (1, -1)]
+               + [[a, b, 0, c] for a in (1, -1) for b in (1, -1) for c in (1, -1)]
+               + [[a, 0, b, c] for a in (1, -1) for b in (1, -1) for c in (1, -1)]
+               + [[0, a, b, c] for a in (1, -1) for b in (1, -1) for c in (1, -1)], dtype=np.float64)
+
+
+def _fade(t):
+    return t * t * t * (t * (t * 6 - 15) + 10)
+
+
+def perlin4(x, y, z, w, p):
+    """Perlin 4D (numpy). Valores em ~[-1, 1]."""
+    cs = [np.floor(c) for c in (x, y, z, w)]
+    fi = [(c.astype(np.int64)) & 255 for c in cs]
+    fr = [c - f for c, f in zip((x, y, z, w), cs)]
+    fd = [_fade(f) for f in fr]
+    vals = {}
+    for cw in (0, 1):
+        for cz in (0, 1):
+            for cy in (0, 1):
+                for cx in (0, 1):
+                    ix = (fi[0] + cx) & 255; iy = (fi[1] + cy) & 255; iz = (fi[2] + cz) & 255; iw = (fi[3] + cw) & 255
+                    h = p[p[p[p[ix] + iy] + iz] + iw] & 31
+                    g = _G4[h]
+                    vals[(cx, cy, cz, cw)] = (g[..., 0] * (fr[0] - cx) + g[..., 1] * (fr[1] - cy)
+                                              + g[..., 2] * (fr[2] - cz) + g[..., 3] * (fr[3] - cw))
+    lerp = lambda a, b, t: a + (b - a) * t
+    out = None
+    lw = []
+    for cw in (0, 1):
+        lz = []
+        for cz in (0, 1):
+            ly = [lerp(vals[(0, cy, cz, cw)], vals[(1, cy, cz, cw)], fd[0]) for cy in (0, 1)]
+            lz.append(lerp(ly[0], ly[1], fd[1]))
+        lw.append(lerp(lz[0], lz[1], fd[2]))
+    out = lerp(lw[0], lw[1], fd[3])
+    return out
+
+
+if HAVE_NUMBA:
+    @_nb.njit(parallel=True, fastmath=True, cache=True)
+    def _perlin4_multi_nb(q, perms, G, wv, out):  # pragma: no cover - testado via paridade
+        n = q.shape[0]
+        m = perms.shape[0]
+        for k in _nb.prange(n):
+            x = q[k, 0]; y = q[k, 1]; z = q[k, 2]; ww = wv
+            fx = np.floor(x); fy = np.floor(y); fz = np.floor(z); fw = np.floor(ww)
+            xi = int(fx) & 255; yi = int(fy) & 255; zi = int(fz) & 255; wi = int(fw) & 255
+            xf = x - fx; yf = y - fy; zf = z - fz; wf = ww - fw
+            u = xf * xf * xf * (xf * (xf * 6 - 15) + 10)
+            v = yf * yf * yf * (yf * (yf * 6 - 15) + 10)
+            t = zf * zf * zf * (zf * (zf * 6 - 15) + 10)
+            s = wf * wf * wf * (wf * (wf * 6 - 15) + 10)
+            acc = np.empty(16)
+            for j in range(m):
+                p = perms[j]
+                c = 0
+                for cw in range(2):
+                    iw = (wi + cw) & 255
+                    dw = wf - cw
+                    for cz in range(2):
+                        iz = (zi + cz) & 255
+                        dz = zf - cz
+                        for cy in range(2):
+                            iy = (yi + cy) & 255
+                            dy = yf - cy
+                            for cx in range(2):
+                                ix = (xi + cx) & 255
+                                dx = xf - cx
+                                h = p[p[p[p[ix] + iy] + iz] + iw] & 31
+                                acc[c] = G[h, 0] * dx + G[h, 1] * dy + G[h, 2] * dz + G[h, 3] * dw
+                                c += 1
+                r = 0.0
+                b0 = 0.0
+                for cw in range(2):
+                    o = cw * 8
+                    a0 = acc[o] + (acc[o + 1] - acc[o]) * u; a1 = acc[o + 2] + (acc[o + 3] - acc[o + 2]) * u
+                    a2 = acc[o + 4] + (acc[o + 5] - acc[o + 4]) * u; a3 = acc[o + 6] + (acc[o + 7] - acc[o + 6]) * u
+                    c0 = a0 + (a1 - a0) * v; c1 = a2 + (a3 - a2) * v
+                    d = c0 + (c1 - c0) * t
+                    if cw == 0:
+                        b0 = d
+                    else:
+                        r = b0 + (d - b0) * s
+                out[k, j] = r
+
+
+def noise4_multi(points, scale, seeds, w, use_numba=True):
+    """Ruído 4D nos pontos (N,3) com W, um canal por seed → (N, len(seeds))."""
+    q = np.ascontiguousarray(np.asarray(points, dtype=np.float64) / max(float(scale), 1e-6))
+    perms = np.stack([_perm(sd) for sd in seeds])
+    if use_numba and HAVE_NUMBA and len(q) >= 64:
+        out = np.empty((len(q), len(seeds)))
+        _perlin4_multi_nb(q, perms, _G4, float(w), out)
+        return out
+    wa = np.full(len(q), float(w))
+    return np.stack([perlin4(q[:, 0], q[:, 1], q[:, 2], wa, pm) for pm in perms], 1) if len(q) else \
+        np.zeros((0, len(seeds)))
+
+
 def noise3w(points, scale, seed, w):
-    """Ruído com uma 4ª dimensão W: o desenho muda no lugar (sem deslizar). Mistura suave entre
-    dois campos de seeds vizinhas; W inteiro = um campo só."""
-    w = float(w)
-    k0 = int(np.floor(w)); fr = w - k0
-    a = noise3(points, scale, seed + 7919 * k0, 0.0)
-    if fr <= 1e-6:
-        return a
-    t = fr * fr * (3.0 - 2.0 * fr)
-    return a + (noise3(points, scale, seed + 7919 * (k0 + 1), 0.0) - a) * t
+    """Ruído com uma 4ª dimensão W (Perlin 4D de verdade): o desenho muda no lugar, sem deslizar e
+    sem pausas nos inteiros."""
+    return noise4_multi(points, scale, [seed], w)[:, 0]
