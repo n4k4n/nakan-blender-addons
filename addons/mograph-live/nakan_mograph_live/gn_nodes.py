@@ -12,6 +12,7 @@ EFFECTOR = "MoGraph Effector"
 _VERSION = 1
 
 SHAPES = ("Sphere", "Box", "Cylinder", "Cone", "Linear", "Radial", "Torus", "Capsule")
+_EFFECTOR_VERSION = 2
 _FIELD_VERSION = 2
 MODES = ("Plain", "Random", "Noise", "Step")
 
@@ -193,9 +194,12 @@ def get_field():
 # ------------------------------------------------------------------ MoGraph Effector
 def get_effector():
     t, new = _fresh(EFFECTOR, "Plain, Random, Noise or Step on the instances of your own tree, weighted by a field "
-                              "(plug a MoGraph Field). Runs natively in Geometry Nodes")
+                              "(plug a MoGraph Field). Runs natively in Geometry Nodes", _EFFECTOR_VERSION)
     if not new:
         return t
+    for it in list(t.interface.items_tree):      # v1 tinha 'Noise Speed' (andava com o tempo): virou W
+        if getattr(it, "item_type", "") == "SOCKET" and it.name == "Noise Speed":
+            t.interface.remove(it)
     _socket(t, "Instances", "NodeSocketGeometry", desc="Instances to move, rotate and scale")
     _socket(t, "Mode", "NodeSocketMenu", desc="Plain: fixed values · Random: per instance · Noise: 3D noise at the "
                                               "instance position · Step: grows with the index")
@@ -207,7 +211,8 @@ def get_effector():
     _socket(t, "Scale", "NodeSocketFloat", desc="Scale multiplier (1 = no change)", default=1.0)
     _socket(t, "Seed", "NodeSocketInt", desc="Random/Noise variation")
     _socket(t, "Noise Scale", "NodeSocketFloat", desc="Size of the noise", default=1.0, mn=0.001)
-    _socket(t, "Noise Speed", "NodeSocketFloat", desc="Noise animation per second (0 = still)", default=0.5)
+    _socket(t, "W", "NodeSocketFloat", desc="Fourth dimension of the noise: changes its pattern in place. "
+                                         "Keyframe it to animate", default=0.0)
     _socket(t, "Instances", "NodeSocketGeometry", io="OUTPUT")
     _socket(t, "Weight", "NodeSocketFloat", io="OUTPUT", desc="The weight used on each instance (Weight × Strength)")
     b = _B(t)
@@ -221,9 +226,8 @@ def get_effector():
         r.inputs["Min"].default_value = (-1.0, -1.0, -1.0); r.inputs["Max"].default_value = (1.0, 1.0, 1.0)
         b.link(b.math("ADD", gi.outputs["Seed"], float(k * 7919)), r.inputs["Seed"])
         rv.append(r.outputs["Value"])
-    # Noise: ruído 4D na posição de repouso (W = tempo × velocidade)
-    tm = b.node("GeometryNodeInputSceneTime")
-    wtime = b.math("MULTIPLY", tm.outputs["Seconds"], gi.outputs["Noise Speed"])
+    # Noise: ruído 4D na posição (W é um slider: nada anda sozinho com o tempo)
+    wtime = gi.outputs["W"]
     pos = b.node("GeometryNodeInputPosition").outputs[0]
     nv = []
     for k in range(3):
@@ -281,7 +285,7 @@ def get_effector():
     b.link(ri.outputs[0], si.inputs["Instances"]); b.link(b.combine(s_amt, s_amt, s_amt), si.inputs["Scale"])
     b.link(si.outputs[0], go.inputs["Instances"])
     b.link(w, go.inputs["Weight"])
-    t["nmg_v"] = _VERSION
+    t["nmg_v"] = _EFFECTOR_VERSION
     return t
 
 

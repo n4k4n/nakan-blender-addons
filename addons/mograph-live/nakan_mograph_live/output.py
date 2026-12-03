@@ -14,7 +14,7 @@ renderiza no farm sem precisar do addon instalado nos workers.
 import bpy
 import numpy as np
 
-TREE_NAME = ".MoGraph Clones Output v9"     # o ponto esconde o grupo do menu Add
+TREE_NAME = ".MoGraph Clones Output v10"     # o ponto esconde o grupo do menu Add
 MOD_NAME = "MoGraph Output (automatic)"
 
 
@@ -134,6 +134,7 @@ def _build_tree():
     s = iface.new_socket("Display", in_out="INPUT", socket_type="NodeSocketInt"); s.min_value = 0; s.max_value = 2
     s = iface.new_socket("Display Percent", in_out="INPUT", socket_type="NodeSocketFloat")
     s.default_value = 100.0; s.min_value = 0.0; s.max_value = 100.0
+    iface.new_socket("Deform", in_out="INPUT", socket_type="NodeSocketBool")
     iface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     N, L = t.nodes, t.links
@@ -305,6 +306,16 @@ def _build_tree():
     jn = N.new("GeometryNodeJoinGeometry"); jn.location = (2100, 0)
     L.new(sw2.outputs[0], jn.inputs[0])
     L.new(sw.outputs[0], jn.inputs[0])
+    # modo vértices (deformador): os clones são os vértices da fonte; a saída é a própria malha
+    # com cada vértice na posição do seu clone (e a cor como atributo "color" nos pontos)
+    dsep = N.new("GeometryNodeSeparateComponents"); dsep.location = (1500, 750)
+    L.new(dep.outputs["Geometry"], dsep.inputs[0])
+    dsp = N.new("GeometryNodeSetPosition"); dsp.location = (1700, 750)
+    L.new(dsep.outputs["Mesh"], dsp.inputs["Geometry"]); L.new(pos, dsp.inputs["Position"])
+    dcol = store(dsp.outputs[0], "FLOAT_COLOR", "POINT", "color", col, (1850, 750))
+    dsw = N.new("GeometryNodeSwitch"); dsw.input_type = "GEOMETRY"; dsw.location = (2000, 700)
+    L.new(gi.outputs["Deform"], dsw.inputs["Switch"]); L.new(dcol, dsw.inputs["True"])
+    L.new(dsw.outputs[0], jn.inputs[0])
     # rastros: uma curva por clone com as posições dos últimos frames (do bake, ou do histórico ao vivo)
     H = math("MINIMUM", gi.outputs["Trail Frames"], f0, (1200, 1400))
     tot = math("MULTIPLY", count, math("ADD", H, 1.0, (1350, 1450)), (1500, 1400))

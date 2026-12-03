@@ -86,3 +86,15 @@ def noise3(pts, scale=1.0, seed=0, time=0.0, use_numba=True):
         _perlin_numba(q, _perm(seed), _GRAD, time * 0.37, time * 0.21, time * 0.53, out)
         return out
     return perlin3(q[:, 0] + time * 0.37, q[:, 1] + time * 0.21, q[:, 2] + time * 0.53, seed)
+
+
+def noise3w(points, scale, seed, w):
+    """Ruído com uma 4ª dimensão W: o desenho muda no lugar (sem deslizar). Mistura suave entre
+    dois campos de seeds vizinhas; W inteiro = um campo só."""
+    w = float(w)
+    k0 = int(np.floor(w)); fr = w - k0
+    a = noise3(points, scale, seed + 7919 * k0, 0.0)
+    if fr <= 1e-6:
+        return a
+    t = fr * fr * (3.0 - 2.0 * fr)
+    return a + (noise3(points, scale, seed + 7919 * (k0 + 1), 0.0) - a) * t

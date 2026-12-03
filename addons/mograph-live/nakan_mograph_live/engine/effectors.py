@@ -35,6 +35,7 @@ CALLBACKS = {}       # GN: chave → função(pos, rot, scl, col, w, rest, attrs
 
 @dataclass(frozen=True)
 class EffectorSpec:
+    noise_w: float = 0.0            # NOISE: 4ª dimensão (W): o desenho do ruído muda sem deslizar
     kind: str = "PLAIN"
     strength: float = 1.0
     position: tuple = (0.0, 0.0, 0.0)
@@ -152,9 +153,18 @@ def apply(pos, rot, scl, rest_pos, e: EffectorSpec, weight_points=None, ctx=None
         pos, rot, scl = _apply_values(pos, rot, scl, w, r[:, 0:3] * P, r[:, 3:6] * R, vs, e.uniform_scale)
     elif e.kind == "NOISE":
         from . import fast
-        ch = fast.noise_multi(rest_pos, e.noise_scale, [e.seed + k for k in range(7)], e.time)
-        if ch is None:
-            ch = np.stack([noise3(rest_pos, e.noise_scale, e.seed + k, e.time) for k in range(7)], 1)
+
+        def _ch(base):
+            c_ = fast.noise_multi(rest_pos, e.noise_scale, [base + k for k in range(7)], 0.0)
+            if c_ is None:
+                c_ = np.stack([noise3(rest_pos, e.noise_scale, base + k, 0.0) for k in range(7)], 1)
+            return c_
+        wv = float(e.noise_w)
+        k0 = int(np.floor(wv)); fr = wv - k0
+        ch = _ch(e.seed + 7919 * k0)
+        if fr > 1e-6:                   # W entre dois desenhos: mistura suave (ruído 4D barato)
+            t_ = fr * fr * (3.0 - 2.0 * fr)
+            ch = ch + (_ch(e.seed + 7919 * (k0 + 1)) - ch) * t_
         ch = ch * 1.6
         ch = np.clip(ch, -1, 1)
         vs = 1.0 + ch[:, 6:7] * (S - 1.0)

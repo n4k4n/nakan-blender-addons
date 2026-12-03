@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.0 — Apply, vertices as clones, Generators, nothing runs on time by itself
+- **Apply** replaces the source menu and Generate: it picks the source by itself (Geometry Nodes instances,
+  MoGraph Mark, a text, a curve, a mesh with loose parts, or a one-piece mesh). Collections: right-click
+  in the Outliner > **MoGraph Apply**.
+- **Vertices (Deform)**: a one-piece mesh becomes one clone per vertex and the output is the mesh itself,
+  deformed by the effectors (Position and Color; the color is a point attribute "color"). Works live, in the
+  bake, and with Tracer/MoSpline/Read Clones.
+- **Generators** menu (+ next to Generator): **Fracture** (breaks the source mesh into pieces, keeping the
+  effector stack), **Cloner** (an object or collection on each vertex), back to **Vertices**, **Tracer** and
+  **MoSpline**.
+- **Noise** effector, Noise falloff and the MoGraph Effector node: **W** (fourth dimension) replaces Speed. The
+  pattern changes in place while you drag it; keyframe it to animate. Nothing moves with the timeline by
+  itself anymore, except what is about time (Time, Delay, Spring, Sound, Freeze/Decay, Dynamics, Trails,
+  `t` in a Formula).
+- ID Cascade: only Offset is shown (Frames stays for older files).
+- Fix: changing the number of clones from 0 (e.g. Cloner before picking an object) no longer fails.
+
 ## 1.5.0 — Tubes with Curve to hair shape, ID Cascade by Offset, drawn curves
 - **Tube** on Tracer and MoSpline: turns the line into a mesh with the 'Curve to hair shape' node group
   (profile, width/height, tip radius, taper shape, twist, rotation, caps, UV, normalized UV), bundled with

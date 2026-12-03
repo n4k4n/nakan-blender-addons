@@ -76,7 +76,20 @@ class NMG_OT_generate(bpy.types.Operator):
             frame = src.matrix_world.copy()
             dg = context.evaluated_depsgraph_get()
             curve_src = src.type == "CURVE" and not source.has_instances(src, dg)
-            if curve_src:
+            vert_src = False
+            if src.type == "MESH" and not curve_src and not source.has_instances(src, dg):
+                ev = src.evaluated_get(dg)
+                me_ = ev.to_mesh()
+                try:
+                    vert_src = me_ is not None and len(me_.vertices) > 0 and source.island_count(me_) <= 1
+                finally:
+                    ev.to_mesh_clear()
+            if vert_src:
+                # mesh de uma parte só: cada vértice é um clone e os effectors deformam a malha
+                pcoll = bpy.data.collections.new(f"NMG_{name}_pieces")
+                pcoll["nmg_vertices"] = True
+                pcoll.objects.link(source.curve_dot_object())
+            elif curve_src:
                 # curva: cada clone é um ponto ao longo dela (para Tracer, Inheritance, MoSpline…)
                 pcoll = bpy.data.collections.new(f"NMG_{name}_pieces")
                 pcoll["nmg_curve"] = True
@@ -159,7 +172,7 @@ class NMG_OT_generate(bpy.types.Operator):
         ob.select_set(True)
         runtime.write_live(ob)
         n = len(runtime.rt(ob).pipeline.clones)
-        if n == 1 and sc.source_type == "OBJECT":
+        if n == 1 and sc.source_type == "OBJECT" and not source.is_vertex_source(s):
             self.report({"WARNING"}, "Only 1 clone: the object has no pieces. Use 'Fracture' to break it.")
         else:
             self.report({"INFO"}, f"{n} clones in {time.perf_counter() - t0:.2f} s")
@@ -227,8 +240,6 @@ def needs_per_frame(ob, _seen=None):
     for e in s.effectors:
         if not e.enabled:
             continue
-        if e.kind == "NOISE" and e.noise_speed != 0:
-            return True
         if e.kind == "TIME" or (e.kind == "FORMULA" and uses_time(e.formula)):
             return True
         if e.kind == "SOUND" and e.sound is not None:
@@ -243,8 +254,6 @@ def needs_per_frame(ob, _seen=None):
         for f in e.falloffs:
             if not f.enabled:
                 continue
-            if f.shape == "NOISE" and f.noise_speed != 0:
-                return True
             if f.shape in {"FREEZE", "DECAY"} or (f.shape == "CASCADE" and f.cascade_mode == "FRAMES") \
                     or (f.shape == "FORMULA" and uses_time(f.formula)):
                 return True
@@ -252,8 +261,6 @@ def needs_per_frame(ob, _seen=None):
                 return True
             if f.shape in {"VERTEX_MAP", "CURVE", "GEOMETRY"} and f.empty is not None and _gn_or_anim(f.empty):
                 return True
-    if any(f.enabled and f.shape == "NOISE" and f.noise_speed != 0 for f in s.push_apart.falloffs):
-        return True
     return False
 
 
@@ -590,15 +597,219 @@ class NMG_OT_realize(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# ------------------------------------------------------------------ Apply (entende a fonte sozinho)
+def detect_source(ob, depsgraph):
+    """O que o Apply vai fazer com este objeto: (tipo do Generate, texto para o painel)."""
+    if ob is None:
+        return None, "Select an object (for a collection: right-click it in the Outliner > MoGraph Apply)"
+    if ob.nakan_mograph.is_output:
+        return None, "This is already a MoGraph"
+    if ob.type == "FONT":
+        return "TEXT", "Text: split into letters (change it after)"
+    if source.has_instances(ob, depsgraph):
+        from . import marker
+        m = marker.gn_modifier(ob)
+        if m is not None and marker.has_marker(m.node_group):
+            return "OBJECT", "Geometry Nodes with MoGraph Mark: the marked instances"
+        return "OBJECT", "Instances of its Geometry Nodes"
+    if ob.type == "CURVE":
+        return "OBJECT", "Curve: one clone per point along it (+ Tracer)"
+    if ob.type == "MESH":
+        ev = ob.evaluated_get(depsgraph)
+        me = ev.to_mesh()
+        try:
+            n = source.island_count(me) if me is not None else 0
+        finally:
+            ev.to_mesh_clear()
+        if n > 1:
+            return "OBJECT", "Mesh with loose parts: one clone per part"
+        return "OBJECT", "Mesh: each vertex is a clone, the effectors deform it"
+    return "OBJECT", "Object"
+
+
+class NMG_OT_apply(bpy.types.Operator):
+    bl_idname = "nakan_mograph.apply"
+    bl_label = "Apply"
+    bl_description = ("Turns the active object into a MoGraph, choosing the source by itself: Geometry Nodes instances, "
+                      "a text, a curve, the loose parts of a mesh, or the vertices of a one-piece mesh (the effectors "
+                      "deform it). Fracture, Cloner, Tracer and MoSpline are added after, in Generators")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        ob = context.object
+        from .fracture import output_for
+        if ob is not None and not ob.nakan_mograph.is_output:
+            existing = output_for(ob)
+            if existing is not None:
+                for o in context.selected_objects:
+                    o.select_set(False)
+                context.view_layer.objects.active = existing
+                existing.select_set(True)
+                self.report({"INFO"}, f"'{ob.name}' already has a MoGraph: {existing.name}")
+                return {"FINISHED"}
+        kind, why = detect_source(ob, context.evaluated_depsgraph_get())
+        if kind is None:
+            self.report({"ERROR"}, why)
+            return {"CANCELLED"}
+        sc = context.scene.nakan_mograph
+        old = sc.source_type
+        sc.source_type = kind
+        try:
+            return bpy.ops.nakan_mograph.generate("EXEC_DEFAULT")
+        finally:
+            sc.source_type = old
+
+
+class NMG_OT_apply_collection(bpy.types.Operator):
+    bl_idname = "nakan_mograph.apply_collection"
+    bl_label = "MoGraph Apply"
+    bl_description = "Turns the objects of this collection into a MoGraph (one clone per object)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        coll = getattr(context, "collection", None)
+        if coll is None or coll == context.scene.collection:
+            alc = context.view_layer.active_layer_collection
+            coll = alc.collection if alc is not None else None
+        if coll is None or coll == context.scene.collection:
+            self.report({"ERROR"}, "Right-click a collection in the Outliner")
+            return {"CANCELLED"}
+        sc = context.scene.nakan_mograph
+        old_t, old_c = sc.source_type, sc.source_collection
+        sc.source_type = "COLLECTION"
+        sc.source_collection = coll
+        try:
+            for o in context.selected_objects:
+                o.select_set(False)
+            return bpy.ops.nakan_mograph.generate("EXEC_DEFAULT")
+        finally:
+            sc.source_type = old_t
+            sc.source_collection = old_c
+
+
+def _outliner_menu(self, context):
+    self.layout.separator()
+    self.layout.operator("nakan_mograph.apply_collection", icon="MOD_PARTICLE_INSTANCE")
+
+
+# ------------------------------------------------------------------ Generators (depois do Apply)
+GENERATORS = [
+    ("FRACTURE", "Fracture", "Breaks the source mesh into Voronoi pieces; the pieces become the clones", "MOD_EXPLODE", 0),
+    ("CLONER", "Cloner", "Puts an object (or a collection) on every vertex of the source", "MOD_PARTICLE_INSTANCE", 1),
+    ("VERTICES", "Vertices (Deform)", "Back to the vertices of the source mesh: the effectors deform it",
+     "VERTEXSEL", 2),
+    ("TRACER", "Tracer", "A line through the clones (separate object)", "CURVE_BEZCURVE", 3),
+    ("MOSPLINE", "MoSpline", "Curves growing out of each clone (separate object)", "CURVE_PATH", 4),
+]
+
+
+def _set_pieces(ob, flag):
+    """Troca a collection de pedaços do MoGraph por uma nova (com a marca `flag`)."""
+    from . import output
+    s = ob.nakan_mograph
+    old = s.pieces_collection
+    nm = old.name if old is not None else f"NMG_{ob.name}_pieces"
+    if old is not None:
+        old.name = nm + ".old"
+    pc = bpy.data.collections.new(nm)
+    if flag:
+        pc[flag] = True
+    s.pieces_collection = pc
+    output.set_inputs(ob, pieces=pc)
+    if old is not None:
+        from .native import OWNED
+        for o in list(old.objects):
+            if o.get(OWNED) and o.users <= 1:
+                me = o.data
+                bpy.data.objects.remove(o)
+                if me is not None and me.users == 0:
+                    bpy.data.meshes.remove(me)
+        if old.users == 0:
+            bpy.data.collections.remove(old)
+    return pc
+
+
+class NMG_OT_add_generator(bpy.types.Operator):
+    bl_idname = "nakan_mograph.add_generator"
+    bl_label = "Add Generator"
+    bl_description = "Fracture, Cloner, Tracer or MoSpline for this MoGraph"
+    bl_options = {"REGISTER", "UNDO"}
+    kind: bpy.props.EnumProperty(items=GENERATORS)
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and ob.nakan_mograph.is_output
+
+    def execute(self, context):
+        ob = context.object
+        s = ob.nakan_mograph
+        r = runtime.rt(ob)
+        if self.kind == "TRACER":
+            return bpy.ops.nakan_mograph.add_tracer()
+        if self.kind == "MOSPLINE":
+            return bpy.ops.nakan_mograph.add_mospline()
+        src = s.source_object
+        if self.kind == "FRACTURE":
+            if src is None or src.type != "MESH":
+                self.report({"ERROR"}, "Fracture works on a mesh source")
+                return {"CANCELLED"}
+            from . import native
+            s.source_type = "OBJECT"
+            pc = _set_pieces(ob, None)
+            pc["nmg_native_key"] = ""
+            s.fracture.engine = "NATIVE"
+            try:
+                dt = native.regenerate(ob, force=True)
+            except Exception as e:
+                self.report({"ERROR"}, f"Fracture failed: {e}")
+                return {"CANCELLED"}
+            if not any(e.kind == "PUSH_APART" for e in s.effectors):
+                runtime.add_push_effector(s)
+            source.clear_cache(ob)
+            r.source_dirty = True; r.fracture_dirty = False
+            runtime.mark_dirty(ob)
+            runtime.write_live(ob)
+            if len(pc.objects) <= 1:
+                self.report({"WARNING"}, "1 piece: a flat or open mesh has no volume. Turn on Watertight in Generator")
+            else:
+                self.report({"INFO"}, f"{len(pc.objects)} pieces · {dt or 0:.2f} s · settings in Generator")
+            return {"FINISHED"}
+        if self.kind == "CLONER":
+            if src is None:
+                return {"CANCELLED"}
+            s.source_type = "POINTS"
+            if s.clone_object is None and s.clone_collection is None:
+                self.report({"INFO"}, "Pick the object (or collection) to clone in Generator")
+        elif self.kind == "VERTICES":
+            if src is None or src.type != "MESH":
+                self.report({"ERROR"}, "Needs a mesh source")
+                return {"CANCELLED"}
+            s.source_type = "OBJECT"
+            pc = _set_pieces(ob, "nmg_vertices")
+            pc.objects.link(source.curve_dot_object())
+        source.clear_cache(ob)
+        r.source_dirty = True
+        runtime.mark_dirty(ob)
+        runtime.write_live(ob)
+        return {"FINISHED"}
+
+
 classes = (NMG_OT_generate, NMG_OT_bake, NMG_OT_clear_bake,
-           NMG_OT_refresh_source, NMG_OT_toggle_original, NMG_OT_realize)
+           NMG_OT_refresh_source, NMG_OT_toggle_original, NMG_OT_realize, NMG_OT_apply, NMG_OT_apply_collection,
+           NMG_OT_add_generator)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.OUTLINER_MT_collection.append(_outliner_menu)
 
 
 def unregister():
+    try:
+        bpy.types.OUTLINER_MT_collection.remove(_outliner_menu)
+    except Exception:
+        pass
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

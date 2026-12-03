@@ -469,7 +469,7 @@ def falloff_specs(ob, falloffs):
                 Mi = np.eye(4)
         elif f.shape not in NO_EMPTY:
             continue                                   # forma sem Empty: ignora
-        t = _time() * float(f.noise_speed) * 0.05
+        t = 0.0                                      # nada anda sozinho com o tempo (use W/keyframes)
         out.append(FalloffSpec(shape=f.shape, matrix_inv=tuple(np.round(Mi.ravel(), 9)), softness=float(f.softness),
                                invert=bool(f.invert), blend=f.blend, weight=float(f.weight),
                                noise_scale=float(f.noise_scale), noise_seed=int(f.noise_seed),
@@ -483,7 +483,7 @@ def falloff_specs(ob, falloffs):
                                cascade_duration=float(f.cascade_duration),
                                cascade_reverse=bool(f.cascade_reverse), cascade_mode=f.cascade_mode,
                                cascade_offset=float(f.cascade_offset), cascade_width=float(f.cascade_width),
-                               curve_lut=_curve_lut(f)))
+                               curve_lut=_curve_lut(f), noise_w=float(f.noise_w)))
     return tuple(out)
 
 
@@ -572,7 +572,8 @@ def effector_specs(ob, with_map=False):
         out.append(EffectorSpec(
             kind=kind, strength=float(e.strength), position=tuple(e.position), rotation=tuple(e.rotation),
             scale=tuple(e.scale), uniform_scale=bool(e.uniform_scale), seed=int(e.seed),
-            noise_scale=float(e.noise_scale), time=round(_time() * float(e.noise_speed) * 0.05, 6) if e.kind == "NOISE" else 0.0,
+            noise_scale=float(e.noise_scale), time=0.0,
+            noise_w=float(e.noise_w) if e.kind == "NOISE" else 0.0,
             target=tgt, target_axis=e.target_axis, attract=float(e.attract),
             delay=float(e.delay), stiffness=float(e.stiffness), damping=float(e.damping),
             affect_pos=bool(e.affect_pos), affect_rot=bool(e.affect_rot), affect_scale=bool(e.affect_scale),
@@ -1058,7 +1059,9 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
 
 def _display_inputs(s):
     from .props import DISPLAY_INDEX
-    return {"display": DISPLAY_INDEX.get(s.display_mode, 0), "display_percent": float(s.display_percent)}
+    from .source import is_vertex_source
+    return {"display": DISPLAY_INDEX.get(s.display_mode, 0), "display_percent": float(s.display_percent),
+            "deform": is_vertex_source(s)}
 
 
 def show_bake(ob):

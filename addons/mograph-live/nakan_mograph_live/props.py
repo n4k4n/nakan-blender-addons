@@ -190,6 +190,9 @@ class NMG_Falloff(PropertyGroup):
     ])
     weight: FloatProperty(name="Weight", default=1.0, min=0.0, soft_max=1.0, subtype="FACTOR", update=_changed)
     noise_scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0, update=_changed)
+    noise_w: FloatProperty(name="W", default=0.0, soft_min=-10.0, soft_max=10.0, update=_changed,
+                           description="Fourth dimension of the noise: changes its pattern in place (no sliding). "
+                                       "Drag it, or keyframe it to animate")
     noise_speed: FloatProperty(name="Speed", default=0.0, soft_min=0.0, soft_max=5.0, update=_changed,
                                description="Noise animation per frame (0 = still)")
     noise_seed: IntProperty(name="Seed", default=0, update=_changed)
@@ -315,7 +318,11 @@ class NMG_Effector(PropertyGroup):
                                 description="Locked: one value for X, Y and Z. Unlock to set each axis")
     seed: IntProperty(name="Seed", default=0, update=_changed)
     noise_scale: FloatProperty(name="Noise Scale", default=1.0, min=0.001, soft_max=10.0, update=_changed)
-    noise_speed: FloatProperty(name="Speed", default=0.5, soft_min=0.0, soft_max=5.0, update=_changed)
+    noise_speed: FloatProperty(name="Speed", default=0.5, soft_min=0.0, soft_max=5.0, update=_changed,
+                               description="Moves the noise through space (it slides)")
+    noise_w: FloatProperty(name="W", default=0.0, soft_min=-10.0, soft_max=10.0, update=_changed,
+                           description="Fourth dimension of the noise: changes its pattern in place (no sliding). "
+                                       "Drag it, or keyframe it to animate")
     target: PointerProperty(type=bpy.types.Object, name="Target", update=_changed)
     inherit_mode: EnumProperty(name="Inherit From", update=_changed, items=[
         ("OBJECT", "Object", "Another MoGraph object (clone i ↔ clone i), the vertices of a mesh, or a curve (the clones "

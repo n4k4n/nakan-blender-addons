@@ -681,6 +681,69 @@ def _clones_from_curve(out_ob, depsgraph):
     return c, [dot.name]
 
 
+# ------------------------------------------------------------------ vértices (modo deformador)
+def is_vertex_source(s):
+    return (s.source_type == "OBJECT" and s.pieces_collection is not None
+            and bool(s.pieces_collection.get("nmg_vertices")) and s.source_object is not None)
+
+
+def island_count(me, limit=2):
+    """Quantas partes soltas a malha tem (para no `limit`)."""
+    nv = len(me.vertices)
+    if nv == 0:
+        return 0
+    ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed)
+    ed = ed.reshape(-1, 2)
+    parent = np.arange(nv)
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    if len(ed) > 200000:                          # malha enorme: trata como uma peça só (sem custo)
+        return 1
+    for a, b in ed:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    roots = {find(i) for i in range(nv)}
+    return len(roots)
+
+
+def _clones_from_vertices(out_ob, depsgraph):
+    s = out_ob.nakan_mograph
+    src = s.source_object
+    dot = curve_dot_object()
+    coll = s.pieces_collection
+    for o in list(coll.objects):
+        if o != dot:
+            coll.objects.unlink(o)
+    if dot.name not in coll.objects:
+        coll.objects.link(dot)
+    ev = src.evaluated_get(depsgraph)
+    try:
+        me = ev.to_mesh()
+    except RuntimeError:
+        me = None
+    try:
+        if me is None or not len(me.vertices):
+            return Clones(np.zeros((0, 3)), np.zeros(0)), [dot.name]
+        co = _co(me)
+        attrs = read_attrs(me.attributes, len(co), domain="POINT")
+    finally:
+        ev.to_mesh_clear()
+    M = np.array(out_ob.matrix_world.inverted() @ src.matrix_world)
+    P = co @ M[:3, :3].T + M[:3, 3]
+    n = len(P)
+    tiny = Hulls.box([[1e-4] * 3])
+    c = Clones(P, np.zeros(n), P.min(0), P.max(0), piece_index=np.zeros(n, np.int64),
+               hulls=_hulls.build([(tiny.pts, tiny.nrm)]))
+    c.ids = np.arange(n, dtype=np.int64)
+    c.attrs.update(attrs)
+    return c, [dot.name]
+
+
 _built = {}
 
 
@@ -721,6 +784,8 @@ def build_clones(out_ob, depsgraph):
         return _clones_from_points(out_ob, depsgraph)
     if is_curve_source(s):
         return _clones_from_curve(out_ob, depsgraph)
+    if is_vertex_source(s):
+        return _clones_from_vertices(out_ob, depsgraph)
     if s.source_type == "OBJECT" and s.source_object is not None:
         items = read_instances(s.source_object, depsgraph)
         if items:

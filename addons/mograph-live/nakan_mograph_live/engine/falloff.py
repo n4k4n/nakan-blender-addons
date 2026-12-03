@@ -67,7 +67,8 @@ class FalloffSpec:
     cascade_mode: str = "FRAMES"    # CASCADE: FRAMES (pela timeline) | OFFSET (slider 0–1)
     cascade_offset: float = 0.0     # CASCADE/OFFSET: 0 = ninguém começou, 1 = todos chegaram
     cascade_width: float = 0.2      # CASCADE/OFFSET: fração da fila em transição ao mesmo tempo
-    curve_lut: tuple = ()           # contorno CURVE: a curva desenhada (amostras 0→1)
+    curve_lut: tuple = ()
+    noise_w: float = 0.0            # NOISE: 4ª dimensão (o desenho muda no lugar)           # contorno CURVE: a curva desenhada (amostras 0→1)
     angle: float = 3.14159265       # RADIAL: abertura (radianos)
     ring: float = 0.25              # TORUS: raio do tubo (fração do tamanho)
     length: float = 1.0             # CAPSULE: meia-altura da parte reta
@@ -142,7 +143,8 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
     if f.shape == "INFINITE":
         w = np.ones(n)
     elif f.shape == "NOISE":
-        w = np.clip(noise3(points, f.noise_scale, f.noise_seed, f.time) * 0.5 + 0.5, 0, 1)
+        from .noise import noise3w
+        w = np.clip(noise3w(points, f.noise_scale, f.noise_seed, f.noise_w) * 0.5 + 0.5, 0, 1)
         if f.softness > 0:
             w = _smooth((w - 0.5) / max(f.softness, 1e-3) + 0.5)
     elif f.shape == "ATTRIBUTE":

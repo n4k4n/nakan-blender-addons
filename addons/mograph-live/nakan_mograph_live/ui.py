@@ -146,12 +146,13 @@ def draw_falloffs(layout, owner, target):
             col.prop(f, "length")
         if f.shape == "NOISE":
             rr = col.row(align=True)
-            rr.prop(f, "noise_scale"); rr.prop(f, "noise_speed")
+            rr.prop(f, "noise_scale"); rr.prop(f, "noise_w")
             col.prop(f, "noise_seed")
         elif f.shape == "RANDOM":
             col.prop(f, "noise_seed")
         elif f.shape == "CASCADE":
-            col.row(align=True).prop(f, "cascade_mode", expand=True)
+            if f.cascade_mode == "FRAMES":           # arquivos antigos: mostra para poder trocar
+                col.row(align=True).prop(f, "cascade_mode", expand=True)
             if f.cascade_mode == "OFFSET":
                 col.prop(f, "cascade_offset", slider=True)
                 col.prop(f, "cascade_width", slider=True)
@@ -392,7 +393,7 @@ def draw_effector(layout, e):
                 row.prop(e, "color", text="")
         if e.kind == "NOISE":
             row = c.row(align=True)
-            row.prop(e, "noise_scale"); row.prop(e, "noise_speed")
+            row.prop(e, "noise_scale"); row.prop(e, "noise_w")
     draw_falloffs(layout, e, "EFFECTOR")
 
 
@@ -408,41 +409,23 @@ class NMG_PT_main(bpy.types.Panel):
         layout = self.layout
         ob = active_output(context)
         if ob is None:
-            sc = context.scene.nakan_mograph
             src = context.object
             col = layout.column()
-            col.label(text="Generate", icon="MOD_PARTICLE_INSTANCE")
-            col.prop(sc, "source_type", text="")
-            if sc.source_type == "COLLECTION":
-                col.prop(sc, "source_collection", text="")
-            else:
-                col.label(text=(src.name if src else "Select an object"),
-                          icon="OBJECT_DATA" if src else "INFO")
-                if sc.source_type == "OBJECT" and src is not None:
-                    from . import marker
-                    m = marker.gn_modifier(src)
-                    if m is not None:
-                        if marker.has_marker(m.node_group):
-                            col.label(text="Marked Geometry Nodes: only the marked instances become clones", icon="CHECKMARK")
-                        else:
-                            col.operator("nakan_mograph.add_marker", icon="NODETREE")
-                if sc.source_type == "OBJECT" and src is not None and src.type == "CURVE":
-                    col.prop(sc, "curve_points")
-                    col.label(text="One clone per point along the curve", icon="CURVE_DATA")
-                if sc.source_type == "POINTS":
-                    draw_clone_settings(col, sc)
-                elif sc.source_type == "FRACTURE":
-                    draw_fracture(col, sc)
-                elif sc.source_type == "TEXT":
-                    col.prop(sc, "text_split", text="")
-                    col.prop(sc, "text_fracture")
-                    if sc.text_fracture:
-                        cc = col.column(align=True)
-                        cc.prop(sc, "cell_size"); cc.prop(sc, "max_pieces", text="Pieces per Part")
-                        cc.prop(sc, "seed"); cc.prop(sc, "inner_material")
+            from .ops import detect_source
+            try:
+                kind, why = detect_source(src, context.evaluated_depsgraph_get())
+            except Exception:
+                kind, why = None, "Select an object"
+            col.label(text=src.name if src is not None else "No object selected",
+                      icon="OBJECT_DATA" if src is not None else "INFO")
+            col.label(text=why, icon="FORWARD" if kind else "INFO")
+            if kind == "OBJECT" and src is not None and src.type == "CURVE":
+                col.prop(context.scene.nakan_mograph, "curve_points")
             row = col.row()
             row.scale_y = 1.4
-            row.operator("nakan_mograph.generate", icon="PLAY")
+            row.enabled = kind is not None
+            row.operator("nakan_mograph.apply", icon="PLAY")
+            col.label(text="Collections: right-click in the Outliner > MoGraph Apply", icon="OUTLINER_COLLECTION")
             return
 
         s = ob.nakan_mograph
@@ -498,16 +481,20 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
 
     def draw_header_preset(self, context):
         s = active_output(context).nakan_mograph
-        names = {"OBJECT": "Object / GN", "COLLECTION": "Collection", "POINTS": "Points (Cloner)",
+        names = {"OBJECT": "Object / GN", "COLLECTION": "Collection", "POINTS": "Cloner",
                  "TEXT": "Text / Logo"}
         kind = names.get(s.source_type, "")
         if s.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_curve"):
             kind = "Curve"
+        elif s.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_vertices"):
+            kind = "Vertices (Deform)"
         elif s.source_type == "OBJECT" and s.pieces_collection is not None and "nmg_native_key" in s.pieces_collection:
             kind = "Fracture"
         elif s.source_type == "OBJECT" and s.source_object is not None and s.source_object.modifiers.get("NMG Fracture"):
             kind = "Fracture (node group)"
-        self.layout.label(text=kind)
+        row = self.layout.row(align=True)
+        row.label(text=kind)
+        row.operator_menu_enum("nakan_mograph.add_generator", "kind", text="", icon="ADD")
 
     def draw(self, context):
         layout = self.layout
@@ -529,7 +516,14 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
                     layout.operator("nakan_mograph.add_marker", icon="NODETREE")
         if s.source_type == "POINTS":
             draw_clone_settings(layout, s)
+            layout.operator("nakan_mograph.add_generator", text="Back to Vertices (Deform)",
+                            icon="VERTEXSEL").kind = "VERTICES"
         from . import source as _src
+        if _src.is_vertex_source(s):
+            layout.label(text="Each vertex is a clone: the effectors deform the mesh", icon="VERTEXSEL")
+            row = layout.row(align=True)
+            row.operator("nakan_mograph.add_generator", text="Fracture", icon="MOD_EXPLODE").kind = "FRACTURE"
+            row.operator("nakan_mograph.add_generator", text="Cloner", icon="MOD_PARTICLE_INSTANCE").kind = "CLONER"
         if _src.is_curve_source(s):
             layout.prop(s, "curve_points")
             layout.label(text="The line is the Tracer object · Inheritance to a curve morphs it", icon="INFO")

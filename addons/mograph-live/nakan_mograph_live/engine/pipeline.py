@@ -55,8 +55,8 @@ class Pipeline:
         Quem é novo fica com NaN (começa do zero na próxima avaliação)."""
         oi = np.asarray(getattr(old.clones, "ids", np.arange(len(old.clones))))
         ni = np.asarray(getattr(self.clones, "ids", np.arange(len(self.clones))))
-        if len(oi) != len(np.unique(oi)) or len(ni) != len(np.unique(ni)):
-            return
+        if len(oi) != len(np.unique(oi)) or len(ni) != len(np.unique(ni)) or not len(oi) or not len(ni):
+            return                                  # nada a herdar (ex.: antes eram 0 clones)
         order = np.argsort(oi)
         pos = np.searchsorted(oi[order], ni)
         pos = np.clip(pos, 0, max(len(oi) - 1, 0))

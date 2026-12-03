@@ -151,6 +151,8 @@ def upgrade_existing():
     from . import gn_nodes
     if bpy.data.node_groups.get(gn_nodes.FIELD) is not None:
         gn_nodes.get_field()
+    if bpy.data.node_groups.get(gn_nodes.EFFECTOR) is not None:
+        gn_nodes.get_effector()
 
 
 
