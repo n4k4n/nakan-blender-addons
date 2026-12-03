@@ -174,6 +174,7 @@ def draw_falloffs(layout, owner, target):
                 col.prop(f, "cascade_ease", slider=True)
                 rr = col.row(align=True)
                 rr.prop(f, "cascade_shift"); rr.prop(f, "cascade_reverse", toggle=True)
+                rr.prop(f, "invert", toggle=True)
             else:
                 rr = col.row(align=True)
                 rr.prop(f, "cascade_start"); rr.prop(f, "cascade_spacing"); rr.prop(f, "cascade_duration")
