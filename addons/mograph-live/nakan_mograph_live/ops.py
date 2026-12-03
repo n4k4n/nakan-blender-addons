@@ -623,8 +623,8 @@ class NMG_OT_apply(bpy.types.Operator):
     bl_idname = "nakan_mograph.apply"
     bl_label = "Apply"
     bl_description = ("Turns the active object into a MoGraph, choosing the source by itself: Geometry Nodes instances, "
-                      "a text, a curve, the loose parts of a mesh, or the vertices of a one-piece mesh (the effectors "
-                      "deform it). Fracture, Cloner, Tracer and MoSpline are added after, in Generators")
+                      "a text (letters), a curve (points along it) or a mesh (its vertices: the effectors deform it). "
+                      "Fracture, Cloner, Parts, Tracer and MoSpline are added after, in Generators")
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):

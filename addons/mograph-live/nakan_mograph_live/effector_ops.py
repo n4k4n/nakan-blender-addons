@@ -140,6 +140,7 @@ class NMG_OT_effector_add(bpy.types.Operator):
 class NMG_OT_effector_remove(bpy.types.Operator):
     bl_idname = "nakan_mograph.effector_remove"
     bl_label = "Remove Effector"
+    bl_description = "Deletes the selected effector"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod

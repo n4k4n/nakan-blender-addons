@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.3 — Tooltips
+- Every effector and falloff in the + menus has a short tooltip saying what it is for (hover over it).
+- Tooltips on all settings that had none (around 70), and the outdated ones fixed (Noise is no longer
+  "animated", ID Cascade uses Offset).
+
 ## 1.6.2 — Every mesh deforms
 - **Apply** on any mesh is now Deform Vertices, loose parts included (eyes, buttons…).
 - New Generator **Parts**: one clone per loose part (the old behaviour for meshes with loose parts).
