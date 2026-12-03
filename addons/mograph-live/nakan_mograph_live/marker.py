@@ -466,6 +466,27 @@ def get_tracer():
     return t
 
 
+def expose_group_inputs(t, g, skip=()):
+    """Copia as entradas do node group `g` para a interface da árvore `t` e liga do Group Input:
+    os controles aparecem no painel do modificador (não só dentro do node)."""
+    gi = t.nodes.new("NodeGroupInput"); gi.location = (g.location.x - 300, g.location.y - 150)
+    for it in g.node_tree.interface.items_tree:
+        if getattr(it, "item_type", "") != "SOCKET" or it.in_out != "INPUT" or it.name in skip \
+                or it.socket_type == "NodeSocketGeometry":
+            continue
+        ns = t.interface.new_socket(it.name, in_out="INPUT", socket_type=it.socket_type)
+        ns.description = it.description
+        for a in ("default_value", "min_value", "max_value", "subtype"):
+            if hasattr(it, a) and hasattr(ns, a):
+                try:
+                    setattr(ns, a, getattr(it, a))
+                except Exception:
+                    pass
+        if it.name in gi.outputs and it.name in g.inputs:
+            t.links.new(gi.outputs[it.name], g.inputs[it.name])
+    return gi
+
+
 class NMG_OT_add_tracer(bpy.types.Operator):
     bl_idname = "nakan_mograph.add_tracer"
     bl_label = "Create Tracer (Curve Through Clones)"
@@ -489,13 +510,14 @@ class NMG_OT_add_tracer(bpy.types.Operator):
         g = t.nodes.new("GeometryNodeGroup"); g.node_tree = tracer; g.location = (0, 0)
         g.inputs["MoGraph Object"].default_value = src
         t.links.new(g.outputs["Curve"], go.inputs[0])
+        expose_group_inputs(t, g, skip=("MoGraph Object",))
         cu = bpy.data.curves.new(f"{src.name}_Tracer", "CURVE")
         ob = bpy.data.objects.new(f"{src.name}_Tracer", cu)
         from . import output
         output.link_helper(src, ob)
         ob.matrix_world = src.matrix_world
         ob.modifiers.new("Tracer", "NODES").node_group = t
-        self.report({"INFO"}, f"'{ob.name}': set Smooth, Round Corners, Start/End and Thickness in the modifier.")
+        self.report({"INFO"}, f"'{ob.name}': Smooth, Start/End, Closed and Thickness are in its modifier.")
         return {"FINISHED"}
 
 

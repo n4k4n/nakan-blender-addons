@@ -511,7 +511,7 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
         from . import source as _src
         if _src.is_curve_source(s):
             layout.prop(s, "curve_points")
-            layout.label(text="Tip: Create Tracer draws the line; Inheritance with a curve morphs it", icon="INFO")
+            layout.label(text="The line is the Tracer object · Inheritance to a curve morphs it", icon="INFO")
         if s.source_type == "TEXT":
             t = s.text
             layout.prop(t, "split")

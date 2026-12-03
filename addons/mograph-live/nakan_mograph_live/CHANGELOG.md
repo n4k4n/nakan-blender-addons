@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+- Generating from a curve also creates the Tracer, so you see the line right away (the clones of a curve are
+  invisible points).
+- Tracer: Smooth, Start/End, Closed, Thickness and the other controls are now on its modifier panel.
+
 ## 1.4.0 — Curves
 - **Curve as a source**: select a curve and Generate (Active Object). Each clone is a point along it, evenly
   spaced and in the curve's order (Points sets how many). The clones are invisible points, made for Create

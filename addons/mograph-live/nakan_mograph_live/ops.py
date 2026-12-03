@@ -144,6 +144,15 @@ class NMG_OT_generate(bpy.types.Operator):
         s.bake_end = context.scene.frame_end
         if sc.source_type != "POINTS":       # o emissor de pontos pode continuar visível
             _set_source_hidden(s, True)
+        if sc.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_curve"):
+            # curva: os clones são pontos invisíveis; a linha é o Tracer, criado junto
+            try:
+                runtime.mark_dirty(ob, user_edit=False)
+                runtime.write_live(ob)
+                with context.temp_override(object=ob, active_object=ob):
+                    bpy.ops.nakan_mograph.add_tracer()
+            except Exception as e:
+                print("Nakan MoGraph Live: tracer for curve", e)
         for o in context.selected_objects:
             o.select_set(False)
         context.view_layer.objects.active = ob
