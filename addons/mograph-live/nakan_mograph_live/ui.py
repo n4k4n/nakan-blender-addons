@@ -171,11 +171,9 @@ def draw_falloffs(layout, owner, target):
             if f.cascade_mode == "OFFSET":
                 col.prop(f, "cascade_offset", slider=True)
                 col.prop(f, "cascade_width", slider=True)
-                col.prop(f, "cascade_reverse")
+                col.prop(f, "cascade_ease", slider=True)
                 rr = col.row(align=True)
-                rr.prop(f, "contour", text="Shape")
-                if f.contour == "CURVE":
-                    _draw_curve(col, f)
+                rr.prop(f, "cascade_shift"); rr.prop(f, "cascade_reverse", toggle=True)
             else:
                 rr = col.row(align=True)
                 rr.prop(f, "cascade_start"); rr.prop(f, "cascade_spacing"); rr.prop(f, "cascade_duration")
@@ -203,10 +201,11 @@ def draw_falloffs(layout, owner, target):
                            "CASCADE", "VERTEX_MAP", "CURVE"}:
             rr = col.row(align=True)
             rr.prop(f, "softness"); rr.prop(f, "invert", toggle=True)
-        elif not temporal:
+        elif not temporal and not (f.shape == "CASCADE" and f.cascade_mode == "OFFSET"):
             col.prop(f, "invert", toggle=True)
-        col.prop(f, "weight", text="Mix" if temporal else "Weight")
-        if not temporal:
+        if not (f.shape == "CASCADE" and f.cascade_mode == "OFFSET"):
+            col.prop(f, "weight", text="Mix" if temporal else "Weight")
+        if not temporal and not (f.shape == "CASCADE" and f.cascade_mode == "OFFSET"):
             rr = col.row(align=True)
             rr.prop(f, "show_remap", icon="TRIA_DOWN" if f.show_remap else "TRIA_RIGHT", emboss=False)
             if f.show_remap:

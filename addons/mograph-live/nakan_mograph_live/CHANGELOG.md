@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 — Simpler ID Cascade
+- ID Cascade (Offset mode) is now: **Offset**, **Overlap** (0 = one clone at a time, 1 = all together),
+  **Ease** (smooth start and arrival of each clone), **ID Offset** (starts at another clone; the ones before
+  it go last) and **Last to First**. The Shape menu, Remap, Invert and Weight are hidden for it.
+
 ## 1.7.0 — Cloner (Array / Matrix)
 - Generators > **Cloner** now copies the object itself, like the C4D Cloner: **Linear** (Count, Offset,
   Rotation Step, Scale Step), **Grid** (Count X/Y/Z, Spacing), **Radial** (Count, Radius, Plane, Start/End

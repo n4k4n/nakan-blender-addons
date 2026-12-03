@@ -483,6 +483,7 @@ def falloff_specs(ob, falloffs):
                                cascade_duration=float(f.cascade_duration),
                                cascade_reverse=bool(f.cascade_reverse), cascade_mode=f.cascade_mode,
                                cascade_offset=float(f.cascade_offset), cascade_width=float(f.cascade_width),
+                               cascade_ease=float(f.cascade_ease), cascade_shift=int(f.cascade_shift),
                                curve_lut=_curve_lut(f), noise_w=float(f.noise_w)))
     return tuple(out)
 

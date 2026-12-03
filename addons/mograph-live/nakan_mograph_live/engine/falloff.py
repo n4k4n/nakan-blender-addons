@@ -66,7 +66,9 @@ class FalloffSpec:
     cascade_reverse: bool = False   # CASCADE: do último para o primeiro
     cascade_mode: str = "FRAMES"    # CASCADE: FRAMES (pela timeline) | OFFSET (slider 0–1)
     cascade_offset: float = 0.0     # CASCADE/OFFSET: 0 = ninguém começou, 1 = todos chegaram
-    cascade_width: float = 0.2      # CASCADE/OFFSET: fração da fila em transição ao mesmo tempo
+    cascade_width: float = 0.2      # CASCADE/OFFSET: Overlap: 0 = um por vez, 1 = todos juntos
+    cascade_shift: int = 0          # CASCADE: a fila começa em outro clone (dá a volta)
+    cascade_ease: float = 0.5       # CASCADE/OFFSET: suavidade na saída e na chegada de cada clone
     curve_lut: tuple = ()
     noise_w: float = 0.0            # NOISE: 4ª dimensão (o desenho muda no lugar)           # contorno CURVE: a curva desenhada (amostras 0→1)
     angle: float = 3.14159265       # RADIAL: abertura (radianos)
@@ -168,11 +170,17 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             rank = np.arange(n, dtype=np.float64)
         if f.cascade_reverse:
             rank = (n - 1) - rank
+        if f.cascade_shift:
+            rank = np.mod(rank - int(f.cascade_shift), n)
         if f.cascade_mode == "OFFSET":
             # slider: cada clone faz 0→1 numa janela de largura Width, em fila pela ordem
             u = rank / max(n - 1, 1)
-            wd = max(float(f.cascade_width), 1e-4)
-            w = np.clip((float(f.cascade_offset) * (1.0 + wd) - u) / wd, 0.0, 1.0)
+            o = min(max(float(f.cascade_width), 0.0), 1.0)
+            wd = max(1.0 / max(n, 1) + o * (1.0 - 1.0 / max(n, 1)), 1e-4)
+            t = np.clip((float(f.cascade_offset) - u * (1.0 - wd)) / wd, 0.0, 1.0)
+            a = 1.0 + 3.0 * min(max(float(f.cascade_ease), 0.0), 1.0)
+            ta = t ** a
+            w = ta / np.maximum(ta + (1.0 - t) ** a, 1e-12)
         else:
             frame = float(c.get("frame", 0.0))
             dur = max(float(f.cascade_duration), 1e-6)
@@ -221,7 +229,8 @@ def single(points, f: FalloffSpec, ctx=None, acc=None):
             w = _smooth(0.5 - z / soft)
         else:
             w = np.ones(n)
-    w = contour(w, f)
+    if not (f.shape == "CASCADE" and f.cascade_mode == "OFFSET"):     # a cascata tem o próprio Ease
+        w = contour(w, f)
     if f.invert:
         w = 1.0 - w
     return w * f.weight
