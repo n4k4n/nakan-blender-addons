@@ -730,6 +730,12 @@ class NMG_OT_add_generator(bpy.types.Operator):
     kind: bpy.props.EnumProperty(items=GENERATORS)
 
     @classmethod
+    def description(cls, context, properties):
+        if properties.is_property_set("kind"):
+            return dict((k, d) for k, _n, d, *_ in GENERATORS).get(properties.kind, cls.bl_description)
+        return cls.bl_description
+
+    @classmethod
     def poll(cls, context):
         ob = context.object
         return ob is not None and ob.nakan_mograph.is_output

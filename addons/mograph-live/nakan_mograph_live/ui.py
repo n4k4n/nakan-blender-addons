@@ -437,6 +437,7 @@ class _Sub:
 class NMG_PT_generator(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_generator"
     bl_label = "Generator"
+    bl_order = 1
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header_preset(self, context):
@@ -518,6 +519,7 @@ class NMG_PT_generator(_Sub, bpy.types.Panel):
 class NMG_PT_effectors(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_effectors"
     bl_label = "Effectors"
+    bl_order = 2
 
     def draw_header_preset(self, context):
         s = active_output(context).nakan_mograph
@@ -554,6 +556,7 @@ _TUBE_CONTROLS = (("Scale", "Profile Resolution"), ("Tip Radius", "Taper Shape")
 class NMG_PT_generators(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_generators"
     bl_label = "Tracer and MoSpline"
+    bl_order = 3
 
     def draw_header_preset(self, context):
         row = self.layout.row(align=True)
@@ -601,6 +604,7 @@ class NMG_PT_generators(_Sub, bpy.types.Panel):
 class NMG_PT_dynamics(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_dynamics"
     bl_label = "Dynamics"
+    bl_order = 4
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header(self, context):
@@ -635,6 +639,7 @@ class NMG_PT_dynamics(_Sub, bpy.types.Panel):
 class NMG_PT_bake(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_bake"
     bl_label = "Bake"
+    bl_order = 5
 
     def draw(self, context):
         s = active_output(context).nakan_mograph
@@ -652,6 +657,7 @@ class NMG_PT_bake(_Sub, bpy.types.Panel):
 class NMG_PT_output(_Sub, bpy.types.Panel):
     bl_idname = "NMG_PT_output"
     bl_label = "Output and Utilities"
+    bl_order = 6
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):

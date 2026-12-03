@@ -48,6 +48,12 @@ class NMG_OT_effector_add(bpy.types.Operator):
     kind: EnumProperty(items=EFFECTOR_KINDS)
 
     @classmethod
+    def description(cls, context, properties):
+        if properties.is_property_set("kind"):
+            return dict((k, d) for k, _n, d, *_ in EFFECTOR_KINDS).get(properties.kind, cls.bl_description)
+        return cls.bl_description
+
+    @classmethod
     def poll(cls, context):
         return _out(context) is not None
 
@@ -198,6 +204,12 @@ class NMG_OT_falloff_add(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
     shape: EnumProperty(items=FALLOFF_SHAPES)
     target: StringProperty(default="EFFECTOR", options={"HIDDEN"})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.is_property_set("shape"):
+            return dict((k, d) for k, _n, d, *_ in FALLOFF_SHAPES).get(properties.shape, cls.bl_description)
+        return cls.bl_description
 
     @classmethod
     def poll(cls, context):

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.4 — Menu tooltips, fixed panel order
+- Hovering an item in the effector, falloff and Generators menus now shows what that item does (before,
+  every item showed the generic "Adds an effector…").
+- The sub-panels keep a fixed order: Generator, Effectors, Tracer and MoSpline, Dynamics, Bake, Output.
+
 ## 1.6.3 — Tooltips
 - Every effector and falloff in the + menus has a short tooltip saying what it is for (hover over it).
 - Tooltips on all settings that had none (around 70), and the outdated ones fixed (Noise is no longer
