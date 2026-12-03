@@ -1,8 +1,8 @@
 bl_info = {
     "name": "Nakan Navigator",
     "description": "Menus at the mouse that organize loose lists into groups: scenes and view layers "
-                   "everywhere, actions in the Dope Sheet, Graph Editor and NLA",
-    "version": (2, 1, 1),
+                   "everywhere, actions in the Dope Sheet, Graph Editor and NLA, materials in the Shader Editor",
+    "version": (2, 3, 0),
     "blender": (4, 0, 0),
     "category": "Interface",
 }
@@ -705,6 +705,7 @@ class NKSCENE_MT_move(Menu):
 class NKSCENE_MT_switcher(Menu):
     bl_idname = "NKSCENE_MT_switcher"
     bl_label = "Scenes"
+    bl_options = {'SEARCH_ON_KEY_PRESS'}  # type to search, also inside submenus
 
     def draw(self, context):
         layout = self.layout
@@ -1042,6 +1043,7 @@ def draw_act_group_entries(layout, context, groups, tree, scenes):
 class NKNAV_MT_actions(Menu):
     bl_idname = "NKNAV_MT_actions"
     bl_label = "Actions"
+    bl_options = {'SEARCH_ON_KEY_PRESS'}  # type to search, also inside submenus
 
     def draw(self, context):
         ed = anim_editor(context)
@@ -1637,6 +1639,693 @@ action_classes = (
 )
 
 
+
+# ---------------------------------------------------------------------------
+# Materials: Shader Editor (Object)
+# Scene groups > scene > object > materials, plus All materials (by group)
+# Clicking always acts on the active object (never switches object).
+# ---------------------------------------------------------------------------
+
+def shader_object_editor(context):
+    area = context.area
+    if area is None or area.type != 'NODE_EDITOR':
+        return False
+    sp = context.space_data
+    return getattr(sp, "tree_type", "") == 'ShaderNodeTree' and getattr(sp, "shader_type", 'OBJECT') == 'OBJECT'
+
+
+def can_have_materials(ob):
+    return ob is not None and ob.data is not None and hasattr(ob.data, "materials")
+
+
+def object_materials(ob):
+    out, seen = [], set()
+    for s in ob.material_slots:
+        m = s.material
+        if m is not None and m.as_pointer() not in seen:
+            seen.add(m.as_pointer())
+            out.append(m)
+    return out
+
+
+def mat_objects(sc):
+    return sorted((ob for ob in sc.objects if object_materials(ob)), key=lambda o: o.name.lower())
+
+
+def visible_materials():
+    return [m for m in bpy.data.materials if not m.name.startswith(".")]
+
+
+def other_materials():
+    used = set()
+    for ob in bpy.data.objects:
+        for m in object_materials(ob):
+            used.add(m.as_pointer())
+    return sorted((m for m in visible_materials() if m.as_pointer() not in used),
+                  key=lambda m: m.name.lower())
+
+
+def mat_group_items():
+    d = {}
+    for s in bpy.data.scenes:
+        for it in s.nk_mat_groups:
+            if it.name and it.name not in d:
+                d[it.name] = it
+    return d
+
+
+def mat_group_names():
+    names = set(mat_group_items())
+    names |= {m.nk_mat_group for m in bpy.data.materials if m.nk_mat_group}
+    return sorted(names, key=str.lower)
+
+
+def register_mat_group(name):
+    if not name:
+        return
+    for s in bpy.data.scenes:
+        if not any(it.name == name for it in s.nk_mat_groups):
+            s.nk_mat_groups.add().name = name
+
+
+def unregister_mat_group(name):
+    for s in bpy.data.scenes:
+        for i in reversed(range(len(s.nk_mat_groups))):
+            if s.nk_mat_groups[i].name == name:
+                s.nk_mat_groups.remove(i)
+
+
+def use_material_on(context, ob, mat, replace=None):
+    """Make `mat` the active material of `ob`, adding a slot only when needed."""
+    slots = ob.material_slots
+    for i, s in enumerate(slots):
+        if s.material == mat:
+            ob.active_material_index = i
+            return 'ACTIVE'
+    idx = None
+    if replace is not None:
+        idx = next((i for i, s in enumerate(slots) if s.material == replace), None)
+    if idx is None:
+        idx = next((i for i, s in enumerate(slots) if s.material is None), None)
+    if idx is not None:
+        slots[idx].material = mat
+    else:
+        ob.data.materials.append(mat)
+        idx = len(ob.material_slots) - 1
+    ob.active_material_index = idx
+    if ob.mode == 'EDIT' and replace is None:
+        try:
+            bpy.ops.object.material_slot_assign()
+            return 'ASSIGNED'
+        except Exception:
+            pass
+    return 'ADDED'
+
+
+def draw_material_item(layout, context, m):
+    ob = context.active_object
+    if ob is not None and ob.active_material == m:
+        op = layout.operator("nk_nav.material_pick", text=m.name, icon='CHECKMARK')
+    else:
+        try:
+            op = layout.operator("nk_nav.material_pick", text=m.name, icon_value=layout.icon(m))
+        except Exception:
+            op = layout.operator("nk_nav.material_pick", text=m.name, icon='MATERIAL')
+    op.material = m.name
+
+
+def draw_mat_scene_item(layout, context, sc):
+    objs = mat_objects(sc)
+    layout.context_pointer_set("nk_mat_scene", sc)
+    layout.menu("NKNAV_MT_mat_scene", text=f"{sc.name}  ({len(objs)})",
+                icon='CHECKMARK' if is_active(context, sc) else 'SCENE_DATA')
+
+
+def draw_mat_sgroup_entries(layout, context, groups, tree, scenes):
+    items = group_items()
+    active = context.window.scene
+    n = 0
+    for g in groups:
+        family = group_and_descendants(tree, g)
+        members = [s for s in scenes if s.nk_scene_group in family]
+        ptr = group_pointer(g, items, scenes)
+        if ptr is None:
+            continue
+        layout.context_pointer_set("nk_mat_sgroup", ptr)
+        layout.menu("NKNAV_MT_mat_sgroup", text=f"{g}  ({len(members)})",
+                    icon='CHECKMARK' if active in members else 'FILE_FOLDER')
+        n += 1
+    return n
+
+
+def draw_mat_groups(layout, context, mats, show_empty, with_object=None):
+    """Group submenus for `mats`, then the ungrouped ones."""
+    items = mat_group_items()
+    groups = mat_group_names()
+    shown = 0
+    for g in groups:
+        members = [m for m in mats if m.nk_mat_group == g]
+        if not members and not show_empty:
+            continue
+        ptr = items.get(g) or (members[0] if members else None)
+        if ptr is None:
+            continue
+        layout.context_pointer_set("nk_mat_gptr", ptr)
+        if with_object is not None:
+            layout.context_pointer_set("nk_mat_object", with_object)
+        layout.menu("NKNAV_MT_mat_group", text=f"{g}  ({len(members)})", icon='FILE_FOLDER')
+        shown += 1
+    loose = [m for m in mats if not m.nk_mat_group]
+    if shown and loose:
+        layout.separator()
+    for m in loose:
+        draw_material_item(layout, context, m)
+
+
+class NKNAV_MT_materials(Menu):
+    bl_idname = "NKNAV_MT_materials"
+    bl_label = "Materials"
+    bl_options = {'SEARCH_ON_KEY_PRESS'}  # type to search, also inside submenus
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        ob = context.active_object
+        col = layout.column()
+        col.alert = True
+        if can_have_materials(ob):
+            col.label(text=f"Click: use on \"{ob.name}\"", icon='MATERIAL')
+        else:
+            col.label(text="Select an object that takes materials", icon='MATERIAL')
+        col.label(text="Shift / Cmd + click: options", icon='BLANK1')
+        layout.separator()
+        # Materials are shared between objects, so the list is organized by groups only
+        mats = sorted(visible_materials(), key=lambda m: m.name.lower())
+        items = mat_group_items()
+        for g in mat_group_names():
+            members = [m for m in mats if m.nk_mat_group == g]
+            ptr = items.get(g) or (members[0] if members else None)
+            if ptr is None:
+                continue
+            layout.context_pointer_set("nk_mat_gptr", ptr)
+            layout.menu("NKNAV_MT_mat_group", text=f"{g}  ({len(members)})", icon='FILE_FOLDER')
+        loose = [m for m in mats if not m.nk_mat_group]
+        layout.menu("NKNAV_MT_mat_unassigned", text=f"Unassigned  ({len(loose)})", icon='FILE_FOLDER')
+        layout.separator()
+        layout.operator("nk_nav.material_new_group", text="New group...", icon='NEWFOLDER').material = ""
+
+
+class NKNAV_MT_mat_sgroup(Menu):
+    bl_idname = "NKNAV_MT_mat_sgroup"
+    bl_label = "Group"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        group = group_from_pointer(getattr(context, "nk_mat_sgroup", None))
+        if not group:
+            layout.label(text="Group unavailable")
+            return
+        scenes = visible_scenes()
+        tree = group_tree()
+        n = draw_mat_sgroup_entries(layout, context, child_groups(tree, group), tree, scenes)
+        members = [s for s in scenes if s.nk_scene_group == group]
+        if n and members:
+            layout.separator()
+        for sc in members:
+            draw_mat_scene_item(layout, context, sc)
+        if not n and not members:
+            layout.label(text="(empty group)")
+
+
+class NKNAV_MT_mat_scene(Menu):
+    bl_idname = "NKNAV_MT_mat_scene"
+    bl_label = "Objects"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        sc = getattr(context, "nk_mat_scene", None)
+        if sc is None:
+            layout.label(text="Scene unavailable")
+            return
+        objs = mat_objects(sc)
+        if not objs:
+            layout.label(text="(no objects with materials)")
+        for ob in objs:
+            icon = 'CHECKMARK' if ob == context.active_object else _icon('OUTLINER_OB_' + ob.type)
+            layout.context_pointer_set("nk_mat_object", ob)
+            layout.menu("NKNAV_MT_mat_object", text=f"{ob.name}  ({len(object_materials(ob))})", icon=icon)
+
+
+class NKNAV_MT_mat_object(Menu):
+    bl_idname = "NKNAV_MT_mat_object"
+    bl_label = "Materials"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        ob = getattr(context, "nk_mat_object", None)
+        if ob is None:
+            layout.label(text="Object unavailable")
+            return
+        draw_mat_groups(layout, context, object_materials(ob), show_empty=False, with_object=ob)
+
+
+class NKNAV_MT_mat_all(Menu):
+    bl_idname = "NKNAV_MT_mat_all"
+    bl_label = "All materials"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        mats = sorted(visible_materials(), key=lambda m: m.name.lower())
+        draw_mat_groups(layout, context, mats, show_empty=True)
+        layout.separator()
+        layout.operator("nk_nav.material_new_group", text="New group...", icon='NEWFOLDER').material = ""
+
+
+class NKNAV_MT_mat_group(Menu):
+    bl_idname = "NKNAV_MT_mat_group"
+    bl_label = "Group"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        ptr = getattr(context, "nk_mat_gptr", None)
+        if ptr is None:
+            layout.label(text="Group unavailable")
+            return
+        group = ptr.nk_mat_group if isinstance(ptr, bpy.types.Material) else ptr.name
+        ob = getattr(context, "nk_mat_object", None)
+        pool = object_materials(ob) if ob is not None else visible_materials()
+        members = sorted((m for m in pool if m.nk_mat_group == group), key=lambda m: m.name.lower())
+        for m in members:
+            draw_material_item(layout, context, m)
+        if not members:
+            layout.label(text="(empty group)")
+        if ob is None:
+            layout.separator()
+            layout.operator("nk_nav.material_rename_group", text="Rename group...").old_name = group
+            layout.operator("nk_nav.material_delete_group", text="Delete group", icon='X').group = group
+
+
+class NKNAV_MT_mat_other(Menu):
+    bl_idname = "NKNAV_MT_mat_other"
+    bl_label = "Materials without object"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        for m in other_materials():
+            draw_material_item(layout, context, m)
+
+
+class NKNAV_MT_mat_options(Menu):
+    bl_idname = "NKNAV_MT_mat_options"
+    bl_label = "Material options"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        m = bpy.data.materials.get(context.window_manager.nk_mat_target)
+        if m is None:
+            layout.label(text="Material unavailable")
+            return
+        layout.label(text=f"{m.name}  ({m.users} users)", icon='MATERIAL')
+        layout.separator()
+        layout.operator("nk_nav.material_clone", text="Clone...", icon='DUPLICATE').material = m.name
+        layout.operator("nk_nav.material_rename", text="Rename...", icon='GREASEPENCIL').material = m.name
+        layout.separator()
+        cur = m.nk_mat_group
+        groups = mat_group_names()
+        for g in groups:
+            op = layout.operator("nk_nav.material_set_group", text=g,
+                                 icon='CHECKMARK' if g == cur else 'FILE_FOLDER')
+            op.material = m.name
+            op.group = g
+        if groups:
+            layout.separator()
+        layout.operator("nk_nav.material_new_group", text="New group...", icon='NEWFOLDER').material = m.name
+        if cur:
+            op = layout.operator("nk_nav.material_set_group", text="Remove from group", icon='REMOVE')
+            op.material = m.name
+            op.group = ""
+
+
+class NKNAV_OT_material_pick(Operator):
+    bl_idname = "nk_nav.material_pick"
+    bl_label = "Use material"
+    bl_description = ("Use this material on the active object: selects its slot if the object has it, "
+                      "otherwise puts it in an empty or new slot (the same material, shared). "
+                      "In Edit Mode it is also assigned to the selected faces.\n"
+                      "Shift/Cmd/Ctrl+Click: clone, rename and group options")
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    material: StringProperty()
+
+    def invoke(self, context, event):
+        if event.shift or event.ctrl or event.oskey:
+            context.window_manager.nk_mat_target = self.material
+            bpy.ops.wm.call_menu('INVOKE_DEFAULT', name="NKNAV_MT_mat_options")
+            return {'FINISHED'}
+        return self.execute(context)
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material)
+        ob = context.active_object
+        if mat is None:
+            return {'CANCELLED'}
+        if not can_have_materials(ob):
+            self.report({'WARNING'}, "Select an object that takes materials")
+            return {'CANCELLED'}
+        res = use_material_on(context, ob, mat)
+        if res == 'ASSIGNED':
+            self.report({'INFO'}, f"\"{mat.name}\" assigned to the selected faces")
+        elif res == 'ADDED':
+            self.report({'INFO'}, f"\"{mat.name}\" added to \"{ob.name}\" (shared, not a copy)")
+        return {'FINISHED'}
+
+
+_mat_group_items = []
+
+
+def _mat_group_enum(self, context):
+    global _mat_group_items
+    _mat_group_items = [("__NONE__", "(No group)", "Outside any group", 'BLANK1', 0)] + [
+        (g, g, "", 'FILE_FOLDER', i + 1) for i, g in enumerate(mat_group_names())]
+    return _mat_group_items
+
+
+class NKNAV_OT_material_clone(Operator):
+    bl_idname = "nk_nav.material_clone"
+    bl_label = "Clone Material"
+    bl_description = "Makes an independent copy of this material"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    material: StringProperty(options={'HIDDEN'})
+    new_name: StringProperty(name="Name")
+    group: EnumProperty(name="Group", items=_mat_group_enum)
+    use_on_active: BoolProperty(
+        name="Use on the active object", default=True,
+        description="Put the copy on the active object, in place of the original when it has it")
+
+    def invoke(self, context, event):
+        m = bpy.data.materials.get(self.material)
+        if m is None:
+            return {'CANCELLED'}
+        self.new_name = m.name + " copy"
+        _mat_group_enum(self, context)
+        if m.nk_mat_group and any(i[0] == m.nk_mat_group for i in _mat_group_items):
+            self.group = m.nk_mat_group
+        else:
+            self.group = "__NONE__"
+        self.use_on_active = can_have_materials(context.active_object)
+        return context.window_manager.invoke_props_dialog(self, width=320)
+
+    def draw(self, context):
+        self.layout.prop(self, "new_name")
+        self.layout.prop(self, "group")
+        row = self.layout.row()
+        row.enabled = can_have_materials(context.active_object)
+        row.prop(self, "use_on_active")
+
+    def execute(self, context):
+        m = bpy.data.materials.get(self.material)
+        if m is None:
+            return {'CANCELLED'}
+        new = m.copy()
+        if self.new_name.strip():
+            new.name = self.new_name.strip()
+        group = "" if self.group == "__NONE__" else self.group
+        new.nk_mat_group = group
+        register_mat_group(group)
+        ob = context.active_object
+        if self.use_on_active and can_have_materials(ob):
+            use_material_on(context, ob, new, replace=m)
+        else:
+            new.use_fake_user = True  # not used by anything yet: keep it when saving
+        self.report({'INFO'}, f"Created \"{new.name}\"")
+        return {'FINISHED'}
+
+
+class NKNAV_OT_material_rename(Operator):
+    bl_idname = "nk_nav.material_rename"
+    bl_label = "Rename Material"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    material: StringProperty(options={'HIDDEN'})
+    new_name: StringProperty(name="Name")
+
+    def invoke(self, context, event):
+        self.new_name = self.material
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        m = bpy.data.materials.get(self.material)
+        if m is None or not self.new_name.strip():
+            return {'CANCELLED'}
+        m.name = self.new_name.strip()
+        return {'FINISHED'}
+
+
+class NKNAV_OT_material_set_group(Operator):
+    bl_idname = "nk_nav.material_set_group"
+    bl_label = "Move material to group"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    material: StringProperty()
+    group: StringProperty()
+
+    def execute(self, context):
+        m = bpy.data.materials.get(self.material)
+        if m is None:
+            return {'CANCELLED'}
+        m.nk_mat_group = self.group
+        register_mat_group(self.group)
+        return {'FINISHED'}
+
+
+class NKNAV_OT_material_new_group(Operator):
+    bl_idname = "nk_nav.material_new_group"
+    bl_label = "New material group"
+    bl_description = "Creates a group of materials (the same groups show up for every object)"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    material: StringProperty(options={'HIDDEN'})
+    name: StringProperty(name="Name", default="Group")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        name = self.name.strip()
+        if not name:
+            return {'CANCELLED'}
+        existing = set(mat_group_names())
+        base, i = name, 1
+        while name in existing:
+            name = f"{base}.{i:03d}"
+            i += 1
+        register_mat_group(name)
+        m = bpy.data.materials.get(self.material) if self.material else None
+        if m is not None:
+            m.nk_mat_group = name
+        return {'FINISHED'}
+
+
+class NKNAV_OT_material_rename_group(Operator):
+    bl_idname = "nk_nav.material_rename_group"
+    bl_label = "Rename material group"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    old_name: StringProperty(options={'HIDDEN'})
+    new_name: StringProperty(name="New name")
+
+    def invoke(self, context, event):
+        self.new_name = self.old_name
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        new = self.new_name.strip()
+        if not new or new == self.old_name:
+            return {'CANCELLED'}
+        if new in mat_group_names():
+            self.report({'WARNING'}, f"A group named \"{new}\" already exists")
+            return {'CANCELLED'}
+        for m in bpy.data.materials:
+            if m.nk_mat_group == self.old_name:
+                m.nk_mat_group = new
+        for s in bpy.data.scenes:
+            for it in s.nk_mat_groups:
+                if it.name == self.old_name:
+                    it.name = new
+        register_mat_group(new)
+        return {'FINISHED'}
+
+
+class NKNAV_OT_material_delete_group(Operator):
+    bl_idname = "nk_nav.material_delete_group"
+    bl_label = "Delete material group"
+    bl_description = "Deletes the group. Its materials stay (no material is deleted)"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    group: StringProperty()
+
+    def execute(self, context):
+        for m in bpy.data.materials:
+            if m.nk_mat_group == self.group:
+                m.nk_mat_group = ""
+        unregister_mat_group(self.group)
+        return {'FINISHED'}
+
+
+class NKNAV_OT_call_menu(Operator):
+    bl_idname = "nk_nav.call_menu"
+    bl_label = "Nakan Navigator"
+    bl_description = "Opens the Navigator menu for this editor"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        p = get_prefs()
+        name = NKSCENE_MT_switcher.bl_idname
+        if anim_editor(context) and (p is None or p.action_menu):
+            name = NKNAV_MT_actions.bl_idname
+        elif shader_object_editor(context) and (p is None or p.material_menu):
+            name = NKNAV_MT_materials.bl_idname
+        bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=name)
+        return {'FINISHED'}
+
+
+material_classes = (
+    NKNAV_MT_materials,
+    NKNAV_MT_mat_sgroup,
+    NKNAV_MT_mat_scene,
+    NKNAV_MT_mat_object,
+    NKNAV_MT_mat_all,
+    NKNAV_MT_mat_group,
+    NKNAV_MT_mat_other,
+    NKNAV_MT_mat_options,
+    NKNAV_OT_material_pick,
+    NKNAV_OT_material_clone,
+    NKNAV_OT_material_rename,
+    NKNAV_OT_material_set_group,
+    NKNAV_OT_material_new_group,
+    NKNAV_OT_material_rename_group,
+    NKNAV_OT_material_delete_group,
+    NKNAV_OT_call_menu,
+)
+
+
+
+
+class NKNAV_MT_mat_unassigned(Menu):
+    bl_idname = "NKNAV_MT_mat_unassigned"
+    bl_label = "Unassigned"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        mats = sorted((m for m in visible_materials() if not m.nk_mat_group), key=lambda m: m.name.lower())
+        for m in mats:
+            draw_material_item(layout, context, m)
+        if not mats:
+            layout.label(text="(empty)")
+
+
+# ---------------------------------------------------------------------------
+# Right-click on a scene, action or material selector: "Navigator Group"
+# ---------------------------------------------------------------------------
+
+_CTX_TYPES = (bpy.types.Scene, bpy.types.Action, bpy.types.Material)
+
+
+def ctx_target(context):
+    """(datablock, object) shown by the button under the mouse, or (None, None)."""
+    ptr = getattr(context, "button_pointer", None)
+    prop = getattr(context, "button_prop", None)
+    idb = None
+    if ptr is not None and prop is not None:
+        try:
+            val = getattr(ptr, prop.identifier)
+        except Exception:
+            val = None
+        if isinstance(val, _CTX_TYPES):
+            idb = val
+    if idb is None:
+        cid = getattr(context, "id", None)
+        if isinstance(cid, _CTX_TYPES):
+            idb = cid
+    ob = None
+    if isinstance(idb, bpy.types.Action):
+        owner = getattr(ptr, "id_data", None) if ptr is not None else None
+        ob = owner if isinstance(owner, bpy.types.Object) else getattr(context, "active_object", None)
+    return idb, ob
+
+
+def _ctx_menu_draw(self, context):
+    try:
+        idb, ob = ctx_target(context)
+    except Exception:
+        return
+    if idb is None:
+        return
+    layout = self.layout
+    layout.separator()
+    layout.context_pointer_set("nk_ctx_id", idb)
+    if ob is not None:
+        layout.context_pointer_set("nk_ctx_object", ob)
+    layout.menu("NKNAV_MT_ctx_group", text="Navigator Group", icon='FILE_FOLDER')
+
+
+class NKNAV_MT_ctx_group(Menu):
+    bl_idname = "NKNAV_MT_ctx_group"
+    bl_label = "Navigator Group"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        idb = getattr(context, "nk_ctx_id", None)
+        if isinstance(idb, bpy.types.Scene):
+            draw_group_options(layout, idb)
+        elif isinstance(idb, bpy.types.Material):
+            cur = idb.nk_mat_group
+            groups = mat_group_names()
+            for g in groups:
+                op = layout.operator("nk_nav.material_set_group", text=g,
+                                     icon='CHECKMARK' if g == cur else 'FILE_FOLDER')
+                op.material = idb.name
+                op.group = g
+            if groups:
+                layout.separator()
+            layout.operator("nk_nav.material_new_group", text="New group...", icon='NEWFOLDER').material = idb.name
+            if cur:
+                op = layout.operator("nk_nav.material_set_group", text="Remove from group", icon='REMOVE')
+                op.material = idb.name
+                op.group = ""
+        elif isinstance(idb, bpy.types.Action):
+            ob = getattr(context, "nk_ctx_object", None)
+            if ob is None:
+                layout.label(text="Select the object that uses this action")
+                return
+            cur = idb.nk_action_group
+            groups = action_group_names(ob)
+            for g in groups:
+                op = layout.operator("nk_nav.action_set_group", text=g,
+                                     icon='CHECKMARK' if g == cur else 'FILE_FOLDER')
+                op.action = idb.name
+                op.object = ob.name
+                op.group = g
+            if groups:
+                layout.separator()
+            op = layout.operator("nk_nav.action_new_group", text="New group...", icon='NEWFOLDER')
+            op.object = ob.name
+            op.action = idb.name
+            if cur:
+                op = layout.operator("nk_nav.action_set_group", text="Remove from group", icon='REMOVE')
+                op.action = idb.name
+                op.object = ob.name
+                op.group = ""
+        else:
+            layout.label(text="Nothing to group here")
+
+
+extra_classes = (NKNAV_MT_mat_unassigned, NKNAV_MT_ctx_group)
+
+
 # ---------------------------------------------------------------------------
 # Shortcut (registered in every mode so it isn't "swallowed")
 # ---------------------------------------------------------------------------
@@ -1665,7 +2354,8 @@ KEYMAPS = [
     ("Grease Pencil Paint Mode", 'EMPTY'),
     ("Grease Pencil Sculpt Mode", 'EMPTY'),
     ("Grease Pencil Weight Paint", 'EMPTY'),
-    ("Node Editor", 'NODE_EDITOR'),
+    ("Node Editor", 'NODE_EDITOR', 'NAV'),
+    ("Node Generic", 'NODE_EDITOR', 'NAV'),
     ("Graph Editor", 'GRAPH_EDITOR', 'ACTION'),
     ("Graph Editor Generic", 'GRAPH_EDITOR', 'ACTION'),
     ("Dopesheet", 'DOPESHEET_EDITOR', 'ACTION'),
@@ -1696,14 +2386,15 @@ def register_keymaps():
     else:
         key, ctrl, alt, shift = 'S', True, True, True
 
-    use_actions = p.action_menu if p else True
     for entry in KEYMAPS:
         name, space = entry[0], entry[1]
-        is_action = len(entry) > 2 and entry[2] == 'ACTION' and use_actions
         km = kc.keymaps.new(name=name, space_type=space)
-        kmi = km.keymap_items.new("wm.call_menu", key, 'PRESS', ctrl=ctrl, alt=alt, shift=shift)
-        kmi.properties.name = (NKNAV_MT_actions.bl_idname if is_action
-                               else NKSCENE_MT_switcher.bl_idname)
+        if len(entry) > 2:
+            # Animation and node editors: the operator picks the menu for the context
+            kmi = km.keymap_items.new("nk_nav.call_menu", key, 'PRESS', ctrl=ctrl, alt=alt, shift=shift)
+        else:
+            kmi = km.keymap_items.new("wm.call_menu", key, 'PRESS', ctrl=ctrl, alt=alt, shift=shift)
+            kmi.properties.name = NKSCENE_MT_switcher.bl_idname
         addon_keymaps.append((km, kmi))
 
 
@@ -1741,6 +2432,12 @@ class NKSCENE_Prefs(AddonPreferences):
                     "action groups > actions. Off: the regular scene menu",
         default=True, update=_update_keymap,
     )
+    material_menu: BoolProperty(
+        name="Material menu in the Shader Editor",
+        description="In the Shader Editor (Object) the shortcut opens Materials: click one to use it "
+                    "on the active object. Off: the regular scene menu",
+        default=True,
+    )
     vse_add_menu: BoolProperty(
         name="Video Sequencer: Add > Scene with groups and view layers",
         description="Replaces the Scene list of the Sequencer's Add menu (Shift+A): "
@@ -1754,6 +2451,7 @@ class NKSCENE_Prefs(AddonPreferences):
         layout.prop(self, "scene_submenus")
         layout.prop(self, "vse_add_menu")
         layout.prop(self, "action_menu")
+        layout.prop(self, "material_menu")
         layout.separator()
         layout.label(text="Shortcut (works in every mode):")
         row = layout.row(align=True)
@@ -1790,7 +2488,7 @@ classes = (
     NKSCENE_MT_vse_group,
     NKSCENE_MT_vse_add_scene,
     NKSCENE_Prefs,
-) + action_classes
+) + action_classes + material_classes + extra_classes
 
 
 def register():
@@ -1805,11 +2503,23 @@ def register():
     bpy.types.Action.nk_owner = PointerProperty(name="Owner object", type=bpy.types.Object)
     bpy.types.WindowManager.nk_act_target = StringProperty(default="")
     bpy.types.WindowManager.nk_act_obj_target = StringProperty(default="")
+    bpy.types.Material.nk_mat_group = StringProperty(name="Material group", default="")
+    bpy.types.Scene.nk_mat_groups = CollectionProperty(type=NKSCENE_GroupItem)
+    bpy.types.WindowManager.nk_mat_target = StringProperty(default="")
     register_keymaps()
     patch_vse_add()
+    ctx = getattr(bpy.types, "UI_MT_button_context_menu", None)
+    if ctx is not None:
+        ctx.append(_ctx_menu_draw)
 
 
 def unregister():
+    ctx = getattr(bpy.types, "UI_MT_button_context_menu", None)
+    if ctx is not None:
+        try:
+            ctx.remove(_ctx_menu_draw)
+        except Exception:
+            pass
     unpatch_vse_add()
     unregister_keymaps()
     del bpy.types.Scene.nk_scene_group
@@ -1821,6 +2531,9 @@ def unregister():
     del bpy.types.Action.nk_owner
     del bpy.types.WindowManager.nk_act_target
     del bpy.types.WindowManager.nk_act_obj_target
+    del bpy.types.Material.nk_mat_group
+    del bpy.types.Scene.nk_mat_groups
+    del bpy.types.WindowManager.nk_mat_target
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
 

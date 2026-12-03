@@ -1,8 +1,8 @@
 # Nakan Navigator
 
-Organize Blender's long, loose lists into groups and reach them from a menu that opens right under your mouse: scenes and view layers everywhere, and actions in the Dope Sheet, Graph Editor and NLA.
+Organize Blender's long, loose lists into groups and reach them from a menu that opens right under your mouse: scenes and view layers everywhere, actions in the Dope Sheet, Graph Editor and NLA, and materials in the Shader Editor.
 
-It started as Scene Switcher. Some of my files end up with lots of scenes, so I wanted them in groups and the scene switch right where my mouse is, instead of going up to the top bar every time. Then the action list got just as messy, with every action of every object mixed together, so the same menu learned to organize actions too. Whenever I find another list like that, it goes here.
+It started as Scene Switcher. Some of my files end up with lots of scenes, so I wanted them in groups and the scene switch right where my mouse is, instead of going up to the top bar every time. Then the action and material lists got just as messy, so the same menu learned to organize them too. Whenever I find another list like that, it goes here.
 
 ## Features
 
@@ -16,6 +16,9 @@ It started as Scene Switcher. Some of my files end up with lots of scenes, so I 
 - **Add actions to the NLA**: in the NLA, clicking an action adds it as a strip to the active object's active track, stuck to the mouse until you click, like Blender's own Add menus. If it was the object's active action, it leaves that slot like with Push Down, so it doesn't play on top of the NLA and hide the strip.
 - **New action**: start a new, empty action from the object's submenu. The one you were working on gets a fake user, so it is kept and stays listed under the object.
 - **Action groups**: each object can have its own groups of actions. Shift, Ctrl or Cmd + click an action to clone it, rename it, or move it in or out of a group.
+- **Materials menu**: in the Shader Editor the shortcut opens Materials, organized only by your groups, with the ungrouped ones in Unassigned. Clicking a material always acts on the active object: if it already has the material, its slot becomes active for editing; if not, the same material (shared, not a copy) goes into an empty slot or a new one. In Edit Mode it is also assigned to the selected faces.
+- **Type to search**: with any Navigator menu open, just start typing to find an item, even inside submenus.
+- **Right-click to group**: right-click the scene selector in the top bar, the material selector in the Shader Editor or the action selector in the Action Editor, and use **Navigator Group** to move what is open right now to a group, without looking for it in the menu.
 - **Optional submenu mode**: each scene opens its own submenu with Open and group options.
 - Scenes whose name starts with a dot are treated as internal and hidden from the menu.
 
@@ -42,9 +45,20 @@ It started as Scene Switcher. Some of my files end up with lots of scenes, so I 
 6. Shift, Ctrl or Cmd + click an action to **Clone** it, **Rename** it, or move it to a group, a **New group**, or out of its group. Groups only exist inside their object. Rename or delete a group from inside it; deleting a group never deletes its actions.
 7. Actions that no object uses are listed in **Actions without object**, at the end of the menu.
 
+### Materials
+
+1. With the mouse over the **Shader Editor**, press **Ctrl+Alt+Shift+S**. The Materials menu opens with your groups and **Unassigned**, where the materials without a group are. The red line at the top shows which object the click acts on.
+2. Click a material to use it on the active object. If the object already has it, its slot becomes active and the material opens for editing. If not, it goes into an empty slot or a new one, as the same shared material. In Edit Mode it is also assigned to the selected faces.
+3. Shift, Ctrl or Cmd + click a material to **Clone** it (by default the copy replaces the original on the active object), **Rename** it, or move it to a group, a **New group**, or out of its group. Material groups are shared by every object. Rename or delete a group from inside it; deleting a group never deletes its materials.
+
+### Search and right-click
+
+1. With any Navigator menu open, type part of a name to search, including inside submenus.
+2. Right-click the scene, material or action selector and open **Navigator Group** to move the current scene, material or action to a group, create a new group for it, or take it out of its group.
+
 ### Preferences
 
-To use another shortcut, the mode where each scene opens its own submenu, or to turn off the Video Sequencer menu or the Actions menu, go to **Edit > Preferences > Add-ons > Nakan Navigator**.
+To use another shortcut, the mode where each scene opens its own submenu, or to turn off the Video Sequencer, Actions or Materials menu, go to **Edit > Preferences > Add-ons > Nakan Navigator**.
 
 Coming from Scene Switcher: disable Scene Switcher Menu before enabling Nakan Navigator, since both use the same shortcut. Your scene groups are kept.
 
