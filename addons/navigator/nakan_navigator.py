@@ -2,7 +2,7 @@ bl_info = {
     "name": "Nakan Navigator",
     "description": "Menus at the mouse that organize loose lists into groups: scenes and view layers "
                    "everywhere, actions in the Dope Sheet, Graph Editor and NLA, materials in the Shader Editor",
-    "version": (2, 3, 0),
+    "version": (2, 3, 1),
     "blender": (4, 0, 0),
     "category": "Interface",
 }
@@ -2389,12 +2389,9 @@ def register_keymaps():
     for entry in KEYMAPS:
         name, space = entry[0], entry[1]
         km = kc.keymaps.new(name=name, space_type=space)
-        if len(entry) > 2:
-            # Animation and node editors: the operator picks the menu for the context
-            kmi = km.keymap_items.new("nk_nav.call_menu", key, 'PRESS', ctrl=ctrl, alt=alt, shift=shift)
-        else:
-            kmi = km.keymap_items.new("wm.call_menu", key, 'PRESS', ctrl=ctrl, alt=alt, shift=shift)
-            kmi.properties.name = NKSCENE_MT_switcher.bl_idname
+        # Every entry goes through the same operator, which picks the menu for the
+        # editor under the mouse (the Window/Screen entries can fire first).
+        kmi = km.keymap_items.new("nk_nav.call_menu", key, 'PRESS', ctrl=ctrl, alt=alt, shift=shift)
         addon_keymaps.append((km, kmi))
 
 
