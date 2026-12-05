@@ -299,7 +299,8 @@ def draw_effector(layout, e):
                 c.label(text=gnfx.run.last_error, icon="ERROR")
         row = c.row(align=True)
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
-        row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Color")
+        row.prop(e, "affect_scale", toggle=True)
+        draw_material(c, e)
     elif e.kind == "INHERIT":
         c.row().prop(e, "inherit_mode", expand=True)
         if e.inherit_mode == "OBJECT":
@@ -346,7 +347,8 @@ def draw_effector(layout, e):
         c.prop(e, "re_range")
         row = c.row(align=True)
         row.prop(e, "affect_pos", toggle=True); row.prop(e, "affect_rot", toggle=True)
-        row.prop(e, "affect_scale", toggle=True); row.prop(e, "affect_color", toggle=True, text="Color")
+        row.prop(e, "affect_scale", toggle=True)
+        draw_material(c, e)
     else:
         if e.kind == "SOUND":
             c.template_ID(e, "sound", open="sound.open")
@@ -387,15 +389,7 @@ def draw_effector(layout, e):
             row.prop(e, "uniform_scale", text="", icon="LOCKED" if e.uniform_scale else "UNLOCKED")
         if e.kind in {"RANDOM", "NOISE", "FORMULA"}:
             c.prop(e, "seed")
-        row = c.row(align=True)
-        row.prop(e, "affect_color", toggle=True, icon="COLOR")
-        if e.affect_color:
-            if e.kind == "SHADER":
-                row.label(text="image colors")
-            elif e.kind == "RANDOM":
-                row.label(text="random colors")
-            else:
-                row.prop(e, "color", text="")
+        draw_material(c, e)
         if e.kind == "NOISE":
             row = c.row(align=True)
             row.prop(e, "noise_scale"); row.prop(e, "noise_w")
@@ -650,6 +644,15 @@ def _tube_inputs(m):
             panels.append((pname, []))
         panels[-1][1].append((it.name, v))
     return loose, panels
+
+
+def draw_material(layout, e):
+    """Material: onde o effector age (peso acima da metade) o clone usa outro material."""
+    row = layout.row(align=True)
+    row.prop(e, "affect_material", toggle=True, icon="MATERIAL_DATA")
+    if e.affect_material:
+        row.prop(e, "material", text="")
+        row.prop(e, "material_blend", text="", icon="IPO_EASE_IN_OUT")
 
 
 def draw_tube(layout, gob, m):

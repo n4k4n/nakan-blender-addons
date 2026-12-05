@@ -16,7 +16,7 @@ FRACTURE_DEBOUNCE = 0.12  # s parado no slider antes de refazer a fratura
 class _RT:
     __slots__ = ("pipeline", "names", "dirty", "source_dirty", "stats",
                  "fracture_dirty", "fracture_t", "last_frame", "proj", "proj_key", "last_pos", "last_weights",
-                 "hist_invalid", "spec_map", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names", "weight_raw",
+                 "hist_invalid", "spec_map", "piece_ov", "edit_t", "preroll_pending", "last_rot", "last_scl", "weight_names", "weight_raw",
                  "channels", "time_dep", "src_dynamic", "pos_hist", "last_vel", "spec_kinds", "static_extra", "trail_buf", "mw", "time_dep_own")
 
     def __init__(self):
@@ -34,6 +34,7 @@ class _RT:
         self.last_weights = []
         self.hist_invalid = True
         self.spec_map = []
+        self.piece_ov = None
         self.last_rot = None
         self.last_scl = None
         self.weight_names = []
@@ -184,6 +185,9 @@ def time_dependent(ob):
                 (o.data is not None and getattr(o.data, "shape_keys", None) is not None)))
         fill = s.fill_object if (s.source_type == "POINTS" and s.clone_layout == "VOLUME") else None
         r.src_dynamic = _dyn(src) or _dyn(fill)
+        if s.source_type == "COLLECTION" and s.pieces_collection is not None:
+            # objetos da collection animados (ex.: nulls para o Tracer): relê as posições a cada frame
+            r.src_dynamic = r.src_dynamic or any(_dyn(o) for o in s.pieces_collection.objects if o.users_scene)
         try:
             r.time_dep_own = bool(needs_per_frame(ob) or has_stateful(ob))
         except Exception:
@@ -805,6 +809,8 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     dyn = dyn_params(ob)
     pre = 0
     editing = (not baking and not _in_preroll and time.perf_counter() - r.edit_t < PREROLL_DEFER)
+    if not editing:
+        r.preroll_pending = False         # fora da edição: ou faz o pré-roll agora, ou não precisa mais
     pseq = push_sequential(s, effs)
     need = (has_state(effs) and (frame - 1) not in r.pipeline.hist) or \
         (dyn is not None and (frame - 1) not in r.pipeline.dyn_hist) or \
@@ -836,6 +842,12 @@ def evaluate(ob, time_budget=None, depsgraph=None, warm=False, smooth=None):
     r.last_rot = rot
     r.last_scl = scl
     r.last_weights = list(getattr(r.pipeline, "last_weights", []))
+    try:
+        from . import materials
+        r.piece_ov = materials.piece_override(ob, r)
+    except Exception as e:                    # nunca derrubar a avaliação por causa do material
+        r.piece_ov = None
+        print("Nakan MoGraph Live (material):", e)
     _velocity(r, frame, pos)
     return pos, rot, scl
 
@@ -984,7 +996,22 @@ def passthrough(r, ob=None):
 
 
 def piece_index(ob):
-    return rt(ob).pipeline.clones.piece_index
+    """Pedaço de cada clone; com effector de Material, aponta para a variante com o outro material."""
+    r = rt(ob)
+    ov = getattr(r, "piece_ov", None)
+    if ov is not None and len(ov) == len(r.pipeline.clones):
+        return ov
+    return r.pipeline.clones.piece_index
+
+
+def color_rgba(r, n):
+    """Cor por clone (N,4): RGB + alfa (quanto os effectors de cor agem). None = sem cor do MoGraph."""
+    col = r.pipeline.last_color if r.pipeline is not None else None
+    if col is None or len(col) != n:
+        return None
+    a = getattr(r.pipeline, "last_color_a", None)
+    a = np.ones(n) if a is None or len(a) != n else a
+    return np.concatenate([np.asarray(col, dtype=np.float64)[:, :3], a[:, None]], 1)
 
 
 def apply_fracture(ob):
@@ -1082,13 +1109,13 @@ def write_live(ob, time_budget=LIVE_TIME_BUDGET):
     if me is None:
         me = s.live_mesh = output.new_data_mesh(f"NMG_{ob.name}_live")
     n = len(pos)
-    col = r.pipeline.last_color if r.pipeline is not None else None
+    col = color_rgba(r, len(pos))
     from .props import trail_length
     H = trail_length(s, bpy.context.scene)
     if H > 0:
         # rastro ao vivo: os últimos H frames seguidos ficam na malha (frames antigos antes do atual)
         ids = np.asarray(getattr(r.pipeline.clones, "ids", np.arange(n)))
-        c3 = np.ones((n, 3)) if col is None else col
+        c3 = np.tile([1.0, 1.0, 1.0, 0.0], (n, 1)) if col is None else col
         buf = [b for b in r.trail_buf if b[0] < frame and len(b[1]) == n and np.array_equal(b[1], ids)]
         if buf and buf[-1][0] != frame - 1:
             buf = []
@@ -1199,8 +1226,11 @@ def on_depsgraph_update(scene, depsgraph):
     changed = set()
     moved = set()
     curves_edited = False
+    coll_touched = False
     for u in depsgraph.updates:
         idd = u.id
+        if isinstance(idd, (bpy.types.Collection, bpy.types.Scene)):
+            coll_touched = True                # objeto entrou/saiu de uma collection (ou foi apagado)
         if isinstance(idd, bpy.types.NodeTree):
             nm = idd.original.name if idd.original else idd.name
             if nm == ".NMG Falloff Curves":
@@ -1219,6 +1249,22 @@ def on_depsgraph_update(scene, depsgraph):
                 r.dirty = True
                 r.time_dep = None
         schedule()
+    if coll_touched:                            # fonte collection ao vivo: entrou ou saiu objeto
+        from . import source as _src
+        for ob in outs:
+            try:
+                s_ = ob.nakan_mograph
+                gone = False
+                if s_.source_type == "COLLECTION" and s_.pieces_collection is not None:
+                    r_ = rt(ob)          # objeto apagado some da collection sem aparecer nas atualizações
+                    now = {o.name for o in s_.pieces_collection.objects if not o.name.startswith("~NMG ")}
+                    gone = r_.pipeline is not None and now != {n for n in r_.names if not n.startswith("~NMG ")}
+                if _src.sync_collection(s_) or gone:
+                    r = rt(ob)
+                    r.source_dirty = True; r.dirty = True; r.time_dep = None
+                    schedule()
+            except Exception as e:
+                print("Nakan MoGraph Live (collection):", e)
     if not changed:
         return
     any_dirty = False

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.8.1 — Materials, live collections, nulls
+- **Collection order = Outliner order**: the clones (IDs, ID Cascade, Tracer) follow the order of the objects in
+  the collection, including a custom order dragged in the Outliner, and follow it live when you reorder.
+- **Fix: a collection whose objects weren't in name order could instance the wrong object on a clone** (Geometry
+  Nodes orders the instances by name with Blender's own natural sort; the add-on now uses exactly the same order).
+- **Collection sources are live**: add an object to the collection (or a null, for the Tracer) and it becomes a clone;
+  remove or delete one and its clone goes away. No need to make the MoGraph again.
+- **A collection of Empties (nulls) becomes a MoGraph**: each null is a clone (its position, rotation and scale) and a
+  **Tracer** connecting them is created with it. The nulls stay visible to move or animate, and the clones follow them
+  live (animated objects in any collection source are now read every frame). Before: "no objects with geometry".
+- **Effectors change materials.** New **Material** toggle on the effectors: the clones the effector reaches take the
+  material you pick. **Smooth** (on by default) mixes the two materials by the effector weight, like a Mix Shader, so the
+  falloff edge is a soft transition; off, each clone switches when the weight passes half. Works with Falloffs, ID
+  Cascade and animation, live and baked, in Cycles and EEVEE. Your objects and materials stay untouched: each piece
+  gets a copy that shares its mesh, with a mixed copy of the material.
+- The **Color** toggle left the effectors (it showed nothing without a special material); Material replaces it.
+- **The original object goes into the MoGraph's Helpers collection** when you create a MoGraph (still hidden; Show
+  Original works as before).
+- **Fix: Blender stayed busy while idle.** After dragging a slider on a MoGraph that had needed history (Delay,
+  Spring, Dynamics, Push Apart) and later no longer did, the deferred pre-roll never cleared and the MoGraph
+  recomputed (and re-evaluated the scene) every 50 ms forever: 6 CPU cores busy doing nothing. It now resolves as
+  soon as you stop editing.
+
 ## 1.8.0 — Cloner > Volume, fixed panels, faster
 - A MoGraph made from Geometry Nodes points switches by itself to one clone per instance when the tree starts making
   instances (e.g. you add Instance on Points later).

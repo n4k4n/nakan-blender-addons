@@ -365,10 +365,18 @@ class NMG_Effector(PropertyGroup):
     node_group: PointerProperty(type=bpy.types.NodeTree, name="Node group", poll=_poll_gn, update=_changed,
                                 description="Geometry Nodes node group: gets one point per clone and returns the same points, changed")
     affect_color: BoolProperty(name="Color", default=False, update=_changed,
-                               description="Colors the clones (by the effector weight). In the material: Attribute node, type Instancer, "
-                                           "name 'color'")
+                               description="Colors the clones (by the effector weight). To see it in the render, click the "
+                                           "material button next to it (or in the material: Attribute node, type Instancer, "
+                                           "name 'color'; its Alpha says how much the color acts)")
     color: FloatVectorProperty(description="Color given to the clones where the effector acts", name="Color", size=3, subtype="COLOR", default=(1.0, 0.3, 0.1), min=0.0, max=1.0,
                                update=_changed)
+    affect_material: BoolProperty(name="Material", default=False, update=_changed,
+                                  description="Clones where the effector acts take another material")
+    material: PointerProperty(type=bpy.types.Material, name="Material", update=_changed,
+                              description="Material the clones take where the effector acts")
+    material_blend: BoolProperty(name="Smooth", default=True, update=_changed,
+                                 description="Smooth transition: the two materials mix by the effector weight, like a "
+                                             "Mix Shader (off: each clone switches when the weight passes half)")
     formula: StringProperty(name="Formula", default="sin((u + t) * tau)", update=_changed,
                             description="Value per clone that multiplies Position/Rotation/Scale. Variables: id, count, u (0→1), t (s), f"
                                         " (frame), x y z, rnd")

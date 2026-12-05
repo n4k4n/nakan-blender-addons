@@ -26,6 +26,22 @@ def _set_source_hidden(s, hidden):
         s.source_collection.hide_render = hidden
 
 
+def _move_to_helpers(out_ob, src):
+    """Põe o objeto original na collection de helpers do MoGraph (tira das outras collections da cena).
+    Não mexe se ele já for helper de outro MoGraph ou estiver numa collection de outra cena."""
+    if any(c.get("nmg_helpers_of") for c in src.users_collection):
+        return
+    scene_colls = {c for c in bpy.context.scene.collection.children_recursive} | {bpy.context.scene.collection}
+    if any(c not in scene_colls for c in src.users_collection):
+        return
+    coll = output.helpers_collection(out_ob)
+    if src.name not in coll.objects:
+        coll.objects.link(src)
+    for c in list(src.users_collection):
+        if c != coll:
+            c.objects.unlink(src)
+
+
 def _source_hidden(s):
     if s.source_type in {"OBJECT", "POINTS", "TEXT"} and s.source_object:
         return s.source_object.hide_render
@@ -157,9 +173,14 @@ class NMG_OT_generate(bpy.types.Operator):
             s.source_collection = sc.source_collection
         s.bake_start = context.scene.frame_start
         s.bake_end = context.scene.frame_end
-        if sc.source_type != "POINTS":       # o emissor de pontos pode continuar visível
+        if sc.source_type in {"OBJECT", "POINTS", "TEXT"} and src is not None:
+            _move_to_helpers(ob, src)          # o original fica junto, em "<MoGraph> Helpers"
+        nulls = s.pieces_collection is not None and s.pieces_collection.get("nmg_nulls")
+        if sc.source_type != "POINTS" and not nulls:   # o emissor de pontos e os nulls continuam visíveis
             _set_source_hidden(s, True)
-        if sc.source_type == "OBJECT" and s.pieces_collection is not None and s.pieces_collection.get("nmg_curve"):
+        if s.pieces_collection is not None and (
+                (sc.source_type == "OBJECT" and s.pieces_collection.get("nmg_curve"))
+                or (sc.source_type == "COLLECTION" and s.pieces_collection.get("nmg_nulls"))):
             # curva: os clones são pontos invisíveis; a linha é o Tracer, criado junto
             try:
                 runtime.mark_dirty(ob, user_edit=False)
@@ -289,7 +310,7 @@ def _slots(Ps, Rs, Ss, Is, Cs, IDs, As):
     nU = len(U)
     alive = np.zeros((F, nU), bool)
     P = np.zeros((F, nU, 3)); R = np.zeros((F, nU, 4)); R[..., 0] = 1.0; S = np.ones((F, nU, 3))
-    I = np.zeros((F, nU), np.int32); C = np.ones((F, nU, 3))
+    I = np.zeros((F, nU), np.int32); C = np.ones((F, nU, Cs[0].shape[-1] if F else 4))
     keys = set().union(*[a.keys() for a in As]) if As else set()
     E = {}
     for f in range(F):
@@ -399,8 +420,8 @@ class NMG_OT_bake(bpy.types.Operator):
             self.ID.append(np.asarray(getattr(r.pipeline.clones, "ids", np.arange(len(pos)))).copy())
             self.A.append({k: np.asarray(v).copy() for k, v in runtime.passthrough(r, ob).items()})
             self.I.append(runtime.piece_index(ob).copy())
-            lc = r.pipeline.last_color
-            self.C.append(np.ones((len(pos), 3)) if lc is None else lc.copy())
+            lc = runtime.color_rgba(r, len(pos))
+            self.C.append(np.tile([1.0, 1.0, 1.0, 0.0], (len(pos), 1)) if lc is None else lc.copy())
             self.k += 1
             if budget is not None and time.perf_counter() - t0 > budget:
                 break

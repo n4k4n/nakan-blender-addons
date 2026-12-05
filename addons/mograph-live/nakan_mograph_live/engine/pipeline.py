@@ -47,6 +47,7 @@ class Pipeline:
         self.last_stats = {}
         self.last_weights = []
         self.last_color = None    # (N,3) cor por clone (effectors com Cor ligada); None = branco
+        self.last_color_a = None  # (N,) quanto os effectors de cor agem (0 = cor original do material)
         self._prev = {}           # índice do Push Apart → (offset, distance) da última avaliação
         self.push_hist = {}       # frame → {índice do Push Apart: estado} (tocar = pular para o frame)
         self._frame = None
@@ -221,6 +222,7 @@ class Pipeline:
         weights = []
         stats = PushStats()
         col = None
+        col_a = None                               # alfa da cor: quanto os effectors de cor agem
         gmult = None; gleft = 0                    # effector Group: multiplica os de baixo
         snaps = []                                 # estado antes de cada effector (ReEffector volta para ele)
         for idx, e in enumerate(stack):
@@ -293,6 +295,7 @@ class Pipeline:
                             scl = scl + (s2 - scl) * ww[:, None]
                         if e.affect_color and c2 is not None:
                             col = cur_col + (c2 - cur_col) * ww[:, None]
+                            col_a = np.maximum(np.zeros(n) if col_a is None else col_a, ww)
                     weights.append(w)
                     continue
                 if e.kind in STATEFUL:
@@ -308,7 +311,12 @@ class Pipeline:
                 if e.affect_color:
                     if col is None:
                         col = base_color(c)
+                        col_a = np.ones(len(c)) if "color" in getattr(c, "attrs", {}) else np.zeros(len(c))
                     col = color_step(col, wp, e, w)
+                    if e.kind != "PUSH_APART" and w is not None:
+                        if col_a is None:
+                            col_a = np.ones(n) if "color" in getattr(c, "attrs", {}) else np.zeros(n)
+                        col_a = np.maximum(col_a, np.clip(np.asarray(w, dtype=np.float64), 0.0, 1.0))
             weights.append(w)
         if si:
             self.hist[f] = new_state
@@ -324,7 +332,9 @@ class Pipeline:
         self.last_weights = weights
         if col is None and "color" in getattr(c, "attrs", {}):
             col = base_color(c)                   # cor que veio do GN passa direto
+            col_a = np.ones(len(c))
         self.last_color = col
+        self.last_color_a = (np.ones(len(col)) if col_a is None else col_a) if col is not None else None
         self.last_stats = {"seconds": time.perf_counter() - t0, "push": stats}
         return pos, rot, scl
 

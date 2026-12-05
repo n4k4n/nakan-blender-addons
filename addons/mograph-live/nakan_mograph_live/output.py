@@ -528,10 +528,15 @@ def write_frames(me, pos, rot, scale, index, color=None, extra=None, alive=None)
         index = np.tile(index, total // n if n else 0)
     a[ATTR_INDEX].data.foreach_set("value", index.ravel())
     if color is None:
-        rgba = np.ones((total, 4), np.float32)
+        # sem cor do MoGraph: branco com alfa 0 (no material, "Use in Materials" deixa a cor original)
+        rgba = np.ones((total, 4), np.float32); rgba[:, 3] = 0.0
     else:
-        c3 = np.asarray(color, dtype=np.float32).reshape(-1, 3)
-        rgba = np.concatenate([c3, np.ones((len(c3), 1), np.float32)], 1)
+        c = np.asarray(color, dtype=np.float32)
+        if c.shape[-1] == 4:
+            rgba = c.reshape(-1, 4)
+        else:
+            c3 = c.reshape(-1, 3)
+            rgba = np.concatenate([c3, np.ones((len(c3), 1), np.float32)], 1)
     a[ATTR_COLOR].data.foreach_set("color", rgba.ravel())
     dead = np.zeros(total, bool) if alive is None else ~np.asarray(alive, bool).reshape(-1)
     a[ATTR_DEAD].data.foreach_set("value", dead)

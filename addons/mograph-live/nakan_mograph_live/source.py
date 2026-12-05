@@ -33,8 +33,61 @@ def natural_key(name):
     return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in parts]
 
 
+def _blender_natural_cmp(a, b):
+    """Igual ao BLI_strcasecmp_natural do Blender (ordem das instâncias do Collection Info): números pelo
+    valor, sem caixa, '.' antes dos outros caracteres, menos zeros à esquerda primeiro, por fim strcmp."""
+    i = j = 0
+    tie = 0
+    la, lb = len(a), len(b)
+    while True:
+        if i < la and j < lb and a[i].isdigit() and b[j].isdigit():
+            i0, j0 = i, j
+            while i < la and a[i] == "0":
+                i += 1
+            while j < lb and b[j] == "0":
+                j += 1
+            zi, zj = i - i0, j - j0
+            si = i
+            while i < la and a[i].isdigit():
+                i += 1
+            sj = j
+            while j < lb and b[j].isdigit():
+                j += 1
+            na, nb = a[si:i], b[sj:j]
+            if len(na) != len(nb):
+                return 1 if len(na) > len(nb) else -1
+            if na != nb:
+                return 1 if na > nb else -1
+            if tie == 0 and zi != zj:
+                tie = 1 if zi > zj else -1
+            continue
+        ca = a[i].lower() if i < la else ""
+        cb = b[j].lower() if j < lb else ""
+        if ca != cb:
+            if ca == "":
+                return -1
+            if cb == "":
+                return 1
+            if ca == ".":
+                return -1
+            if cb == ".":
+                return 1
+            return -1 if ca.encode() < cb.encode() else 1
+        if ca == "":
+            break
+        i += 1; j += 1
+    if tie:
+        return tie
+    return (a.encode() > b.encode()) - (a.encode() < b.encode())
+
+
+_natural = __import__("functools").cmp_to_key(_blender_natural_cmp)
+
+
 def ordered_objects(coll):
-    return sorted(coll.objects, key=lambda o: natural_key(o.name))
+    """Na ordem em que o Collection Info do Geometry Nodes põe as instâncias (nome, ordem natural do Blender):
+    é ela que diz qual pedaço cada índice instancia."""
+    return sorted(coll.objects, key=lambda o: _natural(o.name))
 
 
 _GEOM_TYPES = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME", "GREASEPENCIL"}
@@ -435,12 +488,46 @@ def build_piece_collection(name, pieces, frame_matrix, coll=None):
     return coll
 
 
+def _collection_members(src_coll):
+    """Objetos da collection que viram clones: os com geometria; sem nenhum, os Empties (nulls)."""
+    objs = [ob for ob in src_coll.all_objects if is_clonable(ob)]
+    if objs:
+        return objs, False
+    return [ob for ob in src_coll.all_objects if ob.type == "EMPTY" and not ob.get("nmg_helper")], True
+
+
+def sync_collection(s):
+    """Fonte collection ao vivo: objetos novos na collection entram, os tirados/apagados saem.
+    Devolve True se mudou (aí a fonte precisa ser relida)."""
+    src, pc = s.source_collection, s.pieces_collection
+    if s.source_type != "COLLECTION" or src is None or pc is None:
+        return False
+    want, nulls = _collection_members(src)
+    have = [o for o in pc.objects if not o.name.startswith("~NMG ")]
+    if [o.name for o in want] == [o.name for o in have] and bool(pc.get("nmg_nulls")) == nulls:
+        return False
+    # mesma ordem da collection de origem (a do Outliner): é a ordem dos clones (IDs, Tracer)
+    tail = [o for o in pc.objects if o.name.startswith("~NMG ")]
+    for o in list(pc.objects):
+        pc.objects.unlink(o)
+    for o in want + tail:
+        pc.objects.link(o)
+    if nulls:
+        pc["nmg_nulls"] = True
+    elif "nmg_nulls" in pc:
+        del pc["nmg_nulls"]
+    return True
+
+
 def link_collection_objects(name, src_coll):
     """Collection própria com os MESMOS objetos (ligados, não copiados)."""
     coll = bpy.data.collections.new(f"NMG_{name}_pieces")
-    for ob in src_coll.all_objects:
-        if is_clonable(ob):
-            coll.objects.link(ob)
+    # sem objetos com geometria, os Empties (nulls): cada um vira um clone (bom para o Tracer ligar todos)
+    objs, nulls = _collection_members(src_coll)
+    if nulls:
+        coll["nmg_nulls"] = True
+    for ob in objs:
+        coll.objects.link(ob)
     return coll
 
 
@@ -464,7 +551,10 @@ def _basis(ob):
 def _clones_from_collection(out_ob, depsgraph):
     s = out_ob.nakan_mograph
     coll = s.pieces_collection
-    objs = ordered_objects(coll)
+    # clones na ordem da collection (a do Outliner): é a ordem dos IDs e do Tracer;
+    # o pedaço instanciado vem da ordem por nome (a do Collection Info)
+    rank = {o.name: i for i, o in enumerate(ordered_objects(coll))}
+    objs = [o for o in coll.objects if not o.name.startswith("~NMG ")]
     n = len(objs)
     inv = out_ob.matrix_world.inverted()
     pos = np.zeros((n, 3)); rot = np.zeros((n, 4)); scl = np.ones((n, 3)); rad = np.zeros(n)
@@ -487,6 +577,7 @@ def _clones_from_collection(out_ob, depsgraph):
     if n == 0:
         bmin = bmax = np.zeros(3)
     return Clones(pos, rad, bmin, bmax, rest_rot=rot, rest_scale=scl,
+                  piece_index=np.array([rank[o.name] for o in objs], np.int64),
                   hulls=_hulls.build(hl) if hl else None), [o.name for o in objs]
 
 
