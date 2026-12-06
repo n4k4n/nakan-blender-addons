@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_paintover_psd"
-version = "1.0.0"
+version = "1.1.0"
 name = "Nakan Paintover PSD"
 tagline = "Render to a layered PSD with masks and shadows, ready to paint over"
 maintainer = "Nakan"

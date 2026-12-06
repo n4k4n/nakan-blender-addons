@@ -2,7 +2,7 @@
 bl_info = {
     "name": "Nakan Paintover PSD",
     "author": "Nakan",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
     "location": "Properties > Output > Paintover PSD  |  Render > Render Paintover PSD",
     "description": "Render straight to a layered PSD with the render, flat colors, shadows and "
@@ -10,6 +10,7 @@ bl_info = {
     "category": "Render",
 }
 
+import math
 import os
 import shutil
 import tempfile
@@ -21,21 +22,38 @@ from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringPropert
 from bpy.types import Operator, Panel, PropertyGroup
 from bpy_extras.io_utils import ImportHelper
 
-from . import build, exr
+from . import build, exr, normals
 
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
 
 SHADOW_ITEMS = [
-    ("AUTO", "Auto", "Shadow Catcher when the scene has one (Cycles), otherwise Everything"),
+    ("AUTO", "Auto", "Shadow Catcher when the scene has one (Cycles), otherwise All Surfaces"),
     ("CATCHER", "Shadow Catcher",
-     "Shadows that fall on objects marked as Shadow Catcher (Cycles). One render, the catcher "
-     "stays invisible in the Render layer"),
-    ("FULL", "Everything",
+     "Only the shadows that fall on objects marked as Shadow Catcher (Cycles), like a floor. "
+     "One render; the catcher itself stays invisible in the Render layer"),
+    ("FULL", "All Surfaces",
      "Shadows on every surface. Renders twice, with and without shadows, and keeps the "
      "difference"),
-    ("NONE", "None", "No shadow layer"),
+]
+
+
+def _normal_update(self, context):
+    if normals.preview_on(context):
+        try:
+            normals.preview_update(context, self)
+        except Exception as e:  # never break the slider
+            print("[Paintover PSD] preview:", e)
+
+
+NORMAL_GROUP_ITEMS = [
+    ("ISLANDS", "Surfaces",
+     "Like Smooth by Angle: faces joined by an edge sharper than the Angle get separate masks. "
+     "Every flat or gently curved patch of each object is one mask"),
+    ("DIRECTION", "Direction",
+     "Faces pointing the same way share a mask, even on different objects (all the tops, all "
+     "the left sides...)"),
 ]
 
 
@@ -49,7 +67,24 @@ class NKPAINT_Settings(PropertyGroup):
                                    description="One antialiased mask per object (Cryptomatte)")
     use_material_masks: BoolProperty(name="Material Masks", default=True,
                                      description="One antialiased mask per material (Cryptomatte)")
-    shadows: EnumProperty(name="Shadows", items=SHADOW_ITEMS, default="AUTO")
+    use_normal_masks: BoolProperty(name="Normal Masks", default=False,
+                                   description="Masks by the direction of the surfaces (top, "
+                                               "left, front...). Adds a quick extra render")
+    normal_group: EnumProperty(name="Group", items=NORMAL_GROUP_ITEMS, default="ISLANDS",
+                               update=_normal_update,
+                               description="How faces are grouped into masks")
+    normal_angle: bpy.props.FloatProperty(
+        name="Angle", subtype="ANGLE", default=math.radians(30), min=0.0, max=math.pi,
+        update=_normal_update,
+        description="Faces whose directions differ by less than this share a mask. Higher = "
+                    "fewer, bigger masks")
+    use_shadows: BoolProperty(name="Shadows", default=True,
+                              description="A black Shadows layer with the cast shadows")
+    shadows: EnumProperty(name="Method", items=SHADOW_ITEMS, default="AUTO",
+                          description="How the shadows are found")
+    keep_exr: BoolProperty(name="Save EXR", default=False,
+                           description="Also save the multilayer EXR of the render (32-bit, "
+                                       "every pass) next to the PSD")
     colored: BoolProperty(name="Colored Masks", default=True,
                           description="Each mask gets its own color. Turn the group on and click an "
                                       "object with the Move tool (Auto-Select) to jump to its layer")
@@ -155,7 +190,9 @@ def scene_catchers(scene):
             and getattr(o, "is_shadow_catcher", False) and not o.hide_render]
 
 
-def resolve_shadow_mode(scene, mode):
+def resolve_shadow_mode(scene, mode, use=True):
+    if not use:
+        return "NONE"
     cycles = scene.render.engine == "CYCLES"
     if mode == "AUTO":
         return "CATCHER" if cycles and scene_catchers(scene) else "FULL"
@@ -302,7 +339,24 @@ def assemble(settings, f, layer_prefix, render_png=None, noshadow_png=None,
         if layer_prefix:
             mine = [g for g in groups if "(" not in g[0]]
             groups = mine or groups
-    return w, h, render if settings.use_render else None, extras, shadows, shadows_visible, groups
+    return [w, h, render if settings.use_render else None, extras, shadows, shadows_visible,
+            list(groups)]
+
+
+def render_normal_masks(context, settings, tmp):
+    """Quick extra render (EEVEE) with the Normal Masks override. Returns a mask group
+    ("Normal Masks", [(name, coverage)]) or None."""
+    scene, vl = context.scene, context.view_layer
+    path = os.path.join(tmp, "normals.exr")
+
+    def save():
+        save_render(scene, path, "EXR")
+        return exr.EXRFile(path)
+    ids, nrm, s, dirs, objects = normals.render(context, settings, save)
+    skip = build.parse_patterns(settings.skip_names)
+    out = [(n, m) for n, m in normals.named_masks(context, settings, ids, nrm, s, dirs, objects)
+           if not build._skip(n, skip)]
+    return ("Normal Masks", out) if out else None
 
 
 def write(settings, path, parts):
@@ -360,7 +414,8 @@ class NKPAINT_OT_render(Operator):
         except RuntimeError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
-        mode = resolve_shadow_mode(scene, st.shadows)
+        mode = resolve_shadow_mode(scene, st.shadows, st.use_shadows)
+        normals.preview_stop(context)
         tmp = tempfile.mkdtemp(prefix="nk_paintover_")
         t0 = time.time()
         try:
@@ -368,6 +423,10 @@ class NKPAINT_OT_render(Operator):
                     vl, st.use_flat, st.use_object_masks, st.use_material_masks,
                     mode == "CATCHER"):
                 noshadow_exr = noshadow_png = None
+                normal_group = None
+                if st.use_normal_masks:  # first, so the render window ends on the real render
+                    normal_group = render_normal_masks(context, st, tmp)
+                    prog(0.05)
                 if mode == "FULL":
                     with ShadowsOff(scene):
                         bpy.ops.render.render(layer=vl.name)
@@ -379,10 +438,14 @@ class NKPAINT_OT_render(Operator):
                 bpy.ops.render.render(layer=vl.name)
                 save_render(scene, os.path.join(tmp, "render.exr"), "EXR")
                 save_render(scene, os.path.join(tmp, "render.png"), "PNG")
+            if st.keep_exr:
+                shutil.copyfile(os.path.join(tmp, "render.exr"), os.path.splitext(path)[0] + ".exr")
             f = exr.EXRFile(os.path.join(tmp, "render.exr"))
             parts = assemble(st, f, vl.name, render_png=os.path.join(tmp, "render.png"),
                              noshadow_png=noshadow_png, noshadow_exr=noshadow_exr,
                              shadow_mode=mode)
+            if normal_group:
+                parts[-1].append(normal_group)
             summary = write(st, path, parts)
         except (RuntimeError, exr.EXRError, OSError) as e:
             self.report({"ERROR"}, "Paintover PSD: %s" % e)
@@ -417,7 +480,7 @@ class NKPAINT_OT_export_last(Operator):
             save_render(scene, os.path.join(tmp, "render.png"), "PNG")
             f = exr.EXRFile(os.path.join(tmp, "render.exr"))
             prefix = vl.name if find_alpha(f, vl.name) else f.parts[0].name.split(".")[0]
-            mode = "NONE" if st.shadows == "NONE" else "CATCHER"
+            mode = "CATCHER" if st.use_shadows else "NONE"
             parts = assemble(st, f, prefix, render_png=os.path.join(tmp, "render.png"),
                              shadow_mode=mode)
             summary = write(st, path, parts)
@@ -458,6 +521,21 @@ class NKPAINT_OT_convert_exr(Operator, ImportHelper):
         self.report({"INFO"}, "Saved %s (%s)" % (os.path.basename(path), summary))
         if st.open_folder:
             open_folder(path)
+        return {"FINISHED"}
+
+
+class NKPAINT_OT_preview_normals(Operator):
+    bl_idname = "nk_paintover.preview_normals"
+    bl_label = "Preview Normal Masks"
+    bl_description = ("Color the scene by Normal Mask in the viewport (Material Preview). Move "
+                      "the Angle until the groups look right, then click again to go back. "
+                      "Nothing in the scene is changed")
+
+    def execute(self, context):
+        if normals.preview_on(context):
+            normals.preview_stop(context)
+            return {"FINISHED"}
+        normals.preview_start(context, context.scene.nk_paintover)
         return {"FINISHED"}
 
 
@@ -503,18 +581,28 @@ class NKPAINT_PT_panel(Panel):
         col.scale_y = 1.4
         col.operator("nk_paintover.render", icon="RENDER_STILL")
         row = layout.row(align=True)
-        row.operator("nk_paintover.export_last", icon="IMAGE_DATA")
-        row.operator("nk_paintover.convert_exr", text="Convert EXR...", icon="FILE_IMAGE")
+        row.operator("nk_paintover.export_last", text="PSD from Last Render", icon="IMAGE_DATA")
+        row.operator("nk_paintover.convert_exr", text="PSD from EXR File...", icon="FILE_IMAGE")
 
         box = layout.column(heading="Layers")
         box.prop(st, "use_render")
         box.prop(st, "use_flat")
         box.prop(st, "use_object_masks")
         box.prop(st, "use_material_masks")
-
-        layout.prop(st, "shadows")
-        mode = resolve_shadow_mode(scene, st.shadows)
-        if st.shadows != "NONE":
+        box.prop(st, "use_normal_masks")
+        if st.use_normal_masks:
+            sub = box.column(align=True)
+            sub.row(align=True).prop(st, "normal_group", expand=True)
+            row = sub.row(align=True)
+            row.prop(st, "normal_angle")
+            on = normals.preview_on(context)
+            row.operator("nk_paintover.preview_normals", text="", icon="HIDE_OFF" if on else "HIDE_ON",
+                         depress=on)
+        box.prop(st, "use_shadows")
+        if st.use_shadows:
+            box.prop(st, "shadows")
+        mode = resolve_shadow_mode(scene, st.shadows, st.use_shadows)
+        if st.use_shadows:
             info = layout.column(align=True)
             if mode == "CATCHER" and not scene_catchers(scene):
                 info.label(text="No Shadow Catcher in the scene", icon="ERROR")
@@ -528,7 +616,7 @@ class NKPAINT_PT_panel(Panel):
                     info.operator("nk_paintover.make_catcher", icon="SHADING_SOLID")
 
         col = layout.column(heading="Masks")
-        col.active = st.use_object_masks or st.use_material_masks
+        col.active = st.use_object_masks or st.use_material_masks or st.use_normal_masks
         col.prop(st, "colored")
         col.prop(st, "masks_visible")
         col.prop(st, "skip_names")
@@ -536,6 +624,7 @@ class NKPAINT_PT_panel(Panel):
         col = layout.column()
         col.prop(st, "directory")
         col.prop(st, "file_name")
+        col.prop(st, "keep_exr")
         col.prop(st, "open_folder")
 
 
@@ -545,10 +634,18 @@ def menu_render(self, context):
 
 
 classes = (NKPAINT_Settings, NKPAINT_OT_render, NKPAINT_OT_export_last, NKPAINT_OT_convert_exr,
-           NKPAINT_OT_make_catcher, NKPAINT_PT_panel)
+           NKPAINT_OT_preview_normals, NKPAINT_OT_make_catcher, NKPAINT_PT_panel)
+
+
+@bpy.app.handlers.persistent
+def _stop_preview(*_):
+    normals.preview_stop()
 
 
 def register():
+    for h in (bpy.app.handlers.save_pre, bpy.app.handlers.load_pre):
+        if _stop_preview not in h:
+            h.append(_stop_preview)
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.Scene.nk_paintover = PointerProperty(type=NKPAINT_Settings)
@@ -556,6 +653,10 @@ def register():
 
 
 def unregister():
+    normals.preview_stop()
+    for h in (bpy.app.handlers.save_pre, bpy.app.handlers.load_pre):
+        if _stop_preview in h:
+            h.remove(_stop_preview)
     bpy.types.TOPBAR_MT_render.remove(menu_render)
     del bpy.types.Scene.nk_paintover
     for c in reversed(classes):
