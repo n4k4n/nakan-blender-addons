@@ -29,7 +29,7 @@ from . import bridge
 # Dirty tracking
 # --------------------------------------------------------------------------
 
-_state = {"dirty": set(), "last_change": 0.0, "busy": False}
+_state = {"dirty": set(), "last_change": 0.0, "busy": False, "last_end": 0.0, "gap": 0.0}
 
 
 def _set_collections():
@@ -40,6 +40,44 @@ def tag_set(coll):
     if coll is not None:
         _state["dirty"].add(coll.name)
         _state["last_change"] = time.perf_counter()
+        # render on the next event-loop tick instead of waiting for the slider to stop
+        try:
+            if not bpy.app.timers.is_registered(_kick):
+                bpy.app.timers.register(_kick, first_interval=0.0)
+        except Exception:
+            pass
+
+
+def _kick():
+    _render_dirty()
+    return 0.01 if _state["dirty"] else None
+
+
+def _render_dirty():
+    """Render the tagged sets right away (live while dragging a slider). A pause of half the
+    last render time is left between renders so a heavy set never freezes the interface."""
+    if not _state["dirty"] or _state["busy"]:
+        return
+    if time.perf_counter() - _state["last_end"] < _state["gap"]:
+        return
+    names = list(_state["dirty"])
+    _state["dirty"].clear()
+    _state["busy"] = True
+    t0 = time.perf_counter()
+    try:
+        for name in names:
+            coll = bpy.data.collections.get(name)
+            if coll and coll.vl_set.live and coll.vl_set.target and coll.vl_set.image:
+                try:
+                    render_collection(coll)
+                except Exception as e:
+                    coll.vl_set.last_info = f"Error: {e}"
+                    print("[Nakan Vector Texturing]", repr(e))
+    finally:
+        _state["busy"] = False
+        end = time.perf_counter()
+        _state["last_end"] = end
+        _state["gap"] = min(0.5 * (end - t0), 0.15)
 
 
 def tag_all():
@@ -587,22 +625,7 @@ def parent_layers(coll, only_unparented=True, from_obj=None):
 
 
 def _timer():
-    if _state["dirty"] and not _state["busy"]:
-        if time.perf_counter() - _state["last_change"] > 0.06:
-            names = list(_state["dirty"])
-            _state["dirty"].clear()
-            _state["busy"] = True
-            try:
-                for name in names:
-                    coll = bpy.data.collections.get(name)
-                    if coll and coll.vl_set.live and coll.vl_set.target and coll.vl_set.image:
-                        try:
-                            render_collection(coll)
-                        except Exception as e:
-                            coll.vl_set.last_info = f"Error: {e}"
-                            print("[Nakan Vector Texturing]", repr(e))
-            finally:
-                _state["busy"] = False
+    _render_dirty()
     _follow_active()
     _watch_ramps()
     # assign orders to newly added layers
@@ -1978,6 +2001,8 @@ def tag_all_later():
 def unregister():
     if bpy.app.timers.is_registered(_timer):
         bpy.app.timers.unregister(_timer)
+    if bpy.app.timers.is_registered(_kick):
+        bpy.app.timers.unregister(_kick)
     for lst, fn in (
         (bpy.app.handlers.depsgraph_update_post, _on_depsgraph),
         (bpy.app.handlers.frame_change_post, _on_frame),
