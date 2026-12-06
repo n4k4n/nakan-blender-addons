@@ -5,7 +5,7 @@ rasterized into a mesh's UV image texture, live."""
 bl_info = {
     "name": "Nakan Vector Texturing",
     "author": "Nakan + Claude",
-    "version": (1, 1, 0),
+    "version": (1, 1, 1),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Nakan Vector Texturing",
     "description": "Illustrator-style vector layers (curves and text) projected on a mesh and rasterized "
