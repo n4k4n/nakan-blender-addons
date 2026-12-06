@@ -153,12 +153,15 @@ class _Container:
         self.items.append(lay)
         return lay
 
-    def add_fill(self, name, color, alpha, blend="normal", opacity=255, visible=True):
-        """A flat-color layer whose transparency is `alpha` ((H, W) uint8)."""
+    def add_fill(self, name, color, alpha, blend="normal", opacity=255, visible=True,
+                 origin=(0, 0)):
+        """A flat-color layer whose transparency is `alpha` ((h, w) uint8 placed at
+        origin (top, left) of the document)."""
         lay = _Layer(name, blend=blend, opacity=opacity, visible=visible)
         box = _bbox(alpha) or (0, 0, 0, 0)
         t, l, b, r = box
-        lay.rect = box
+        oy, ox = origin
+        lay.rect = (t + oy, l + ox, b + oy, r + ox) if b > t else (0, 0, 0, 0)
         h, w = b - t, r - l
         lay.channels = [(-1, _rle_channel(alpha[t:b, l:r]) if h and w else b"\x00\x00")] + [
             (c, _const_channel(color[c], h, w)) for c in range(3)]

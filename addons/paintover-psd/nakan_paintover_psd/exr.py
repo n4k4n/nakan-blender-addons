@@ -156,9 +156,41 @@ class EXRFile:
         return list(self.index)
 
     # ---------------------------------------------------------------- pixels
+    def _fast_uncompressed(self, pi):
+        """Uncompressed scanlines (one line per chunk) read in one go."""
+        part, d = self.parts[pi], self.data
+        if part.compression != 0 or part.height < 2:
+            return None
+        head = (4 if self.multipart else 0) + 8
+        sizes = [PIXEL_DTYPES[t].itemsize * part.width for _n, t in part.channels]
+        stride = head + sum(sizes)
+        offs = part.offsets
+        if offs[-1] - offs[0] != stride * (len(offs) - 1) or offs[1] - offs[0] != stride:
+            return None
+        if offs[0] + stride * part.height > len(d):
+            return None
+        rows = np.frombuffer(d, np.uint8, count=stride * part.height, offset=offs[0]).reshape(
+            part.height, stride)
+        ys = rows[:, head - 8:head - 4].copy().view("<i4").reshape(-1)
+        if not np.array_equal(ys, np.arange(part.y0, part.y0 + part.height)):
+            order = np.argsort(ys)
+            if not np.array_equal(ys[order], np.arange(part.y0, part.y0 + part.height)):
+                return None
+            rows = rows[order]
+        planes, p = [], head
+        for (_n, t), w in zip(part.channels, sizes):
+            planes.append(np.ascontiguousarray(rows[:, p:p + w]).view(PIXEL_DTYPES[t]).reshape(
+                part.height, part.width))
+            p += w
+        return planes
+
     def _decode_part(self, pi):
         if pi in self._cache:
             return self._cache[pi]
+        fast = self._fast_uncompressed(pi)
+        if fast is not None:
+            self._cache[pi] = fast
+            return fast
         part, d = self.parts[pi], self.data
         widths = [PIXEL_DTYPES[t].itemsize * part.width for _n, t in part.channels]
         line_bytes = sum(widths)

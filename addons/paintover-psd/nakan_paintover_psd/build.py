@@ -6,7 +6,7 @@ import fnmatch
 
 import numpy as np
 
-from . import cryptomatte, psd
+from . import cover, cryptomatte, psd
 
 GOLDEN = 0.618033988749895
 
@@ -104,7 +104,11 @@ def write_psd(path, width, height, render_rgba=None, extra_images=(), shadows=No
         g = doc.add_group(title, visible=masks_visible, open=False)
         for name, cov in masks:
             col = next(colors) if colored else (255, 255, 255)
-            g.add_fill(name, col, to_u8(cov))
+            c = cover.as_crop(cov)
+            if c is None:
+                g.add_fill(name, col, np.zeros((1, 1), np.uint8))
+            else:
+                g.add_fill(name, col, to_u8(c.a), origin=(c.y0, c.x0))
     if shadows is not None:
         black = np.zeros((height, width, 4), np.uint8)
         black[..., 3] = shadows

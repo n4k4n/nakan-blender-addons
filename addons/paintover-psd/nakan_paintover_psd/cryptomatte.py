@@ -6,6 +6,8 @@ import re
 
 import numpy as np
 
+from . import cover
+
 
 def hash_to_id_bits(h):
     """Manifest hash (uint32) -> the bits stored in the float ID channel.
@@ -67,28 +69,43 @@ def rank_channels(exr, layer):
 
 
 def decode_masks(exr, layer, ids, progress=None):
-    """{name: float32 coverage (H, W)} for every entry of the manifest that
-    shows up in the image. Names that cover no pixel are skipped."""
+    """{name: Crop coverage} for every entry of the manifest that shows up in the image.
+    Names that cover no pixel are skipped. One pass over the ranks, whatever the number of
+    names."""
     pairs = rank_channels(exr, layer)
-    if not pairs:
+    if not pairs or not ids:
         return {}
-    h_w = exr.size[1], exr.size[0]
-    id_planes = [exr.raw_channel(i).view(np.uint32) for i, _c in pairs]
-    cov_planes = [exr.channel(c) for _i, c in pairs]
-    present = set()
-    for p in id_planes:
-        present.update(np.unique(p).tolist())
+    h, w = exr.size[1], exr.size[0]
+    names = list(ids)
+    bits = np.array([ids[n] for n in names], np.uint32)
+    order = np.argsort(bits)
+    sbits = bits[order]
+    all_k, all_p, all_c = [], [], []
+    for idc, cc in pairs:
+        idp = exr.raw_channel(idc).view(np.uint32).reshape(-1)
+        cov = exr.channel(cc).reshape(-1)
+        sel = np.flatnonzero(cov > 0)
+        if not len(sel):
+            continue
+        v = idp[sel]
+        pos = np.searchsorted(sbits, v)
+        pos[pos >= len(sbits)] = 0
+        ok = sbits[pos] == v
+        all_k.append(order[pos[ok]])
+        all_p.append(sel[ok])
+        all_c.append(cov[sel[ok]])
     masks = {}
-    items = [(n, b) for n, b in ids.items() if b in present]
-    for k, (name, bits) in enumerate(items):
-        m = np.zeros(h_w, np.float32)
-        for idp, cov in zip(id_planes, cov_planes):
-            hit = idp == bits
-            if hit.any():
-                m += np.where(hit, cov, 0.0)
-        np.clip(m, 0.0, 1.0, out=m)
+    if not all_k:
+        return masks
+    k = np.concatenate(all_k); p = np.concatenate(all_p); c = np.concatenate(all_c)
+    groups = list(cover.grouped(k, p, c))
+    for gi, (key, (px, cv)) in enumerate(groups):
+        m = cover.from_pixels(px, cv.astype(np.float64), (h, w))
+        np.clip(m.a, 0.0, 1.0, out=m.a)
         if m.max() > 1.0 / 512:
-            masks[name] = m
-        if progress:
-            progress((k + 1) / max(1, len(items)))
+            masks[names[int(key)]] = m
+        if progress and gi % 64 == 0:
+            progress((gi + 1) / len(groups))
+    if progress:
+        progress(1.0)
     return masks

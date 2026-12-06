@@ -20,7 +20,6 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup
-from bpy_extras.io_utils import ImportHelper
 
 from . import build, exr, normals
 
@@ -65,6 +64,11 @@ class NKPAINT_Settings(PropertyGroup):
                                        "(Diffuse Color pass). Hidden in the PSD")
     use_object_masks: BoolProperty(name="Object Masks", default=True,
                                    description="One antialiased mask per object (Cryptomatte)")
+    split_instances: BoolProperty(name="Split Instances", default=True,
+                                  description="Objects whose Geometry Nodes make instances get "
+                                              "one mask per instance instead of one for all. "
+                                              "Adds a quick extra render when the scene has "
+                                              "instances")
     use_material_masks: BoolProperty(name="Material Masks", default=True,
                                      description="One antialiased mask per material (Cryptomatte)")
     use_normal_masks: BoolProperty(name="Normal Masks", default=False,
@@ -82,9 +86,7 @@ class NKPAINT_Settings(PropertyGroup):
                               description="A black Shadows layer with the cast shadows")
     shadows: EnumProperty(name="Method", items=SHADOW_ITEMS, default="AUTO",
                           description="How the shadows are found")
-    keep_exr: BoolProperty(name="Save EXR", default=False,
-                           description="Also save the multilayer EXR of the render (32-bit, "
-                                       "every pass) next to the PSD")
+
     colored: BoolProperty(name="Colored Masks", default=True,
                           description="Each mask gets its own color. Turn the group on and click an "
                                       "object with the Move tool (Auto-Select) to jump to its layer")
@@ -113,7 +115,7 @@ def render_result():
     return None
 
 
-def save_render(scene, path, kind):
+def save_render(scene, path, kind, depth="32", codec="ZIP"):
     """Save the Render Result as a multilayer EXR (all passes, linear) or as
     an 8-bit PNG (with the scene's color management, like the render window)."""
     st = scene.render.image_settings
@@ -127,8 +129,8 @@ def save_render(scene, path, kind):
             if hasattr(st, "media_type"):
                 st.media_type = "MULTI_LAYER_IMAGE"
             st.file_format = "OPEN_EXR_MULTILAYER"
-            st.color_depth = "32"
-            st.exr_codec = "ZIP"
+            st.color_depth = depth
+            st.exr_codec = codec
         else:
             if hasattr(st, "media_type"):
                 st.media_type = "IMAGE"
@@ -273,7 +275,7 @@ def output_path(context, settings):
 
 
 def assemble(settings, f, layer_prefix, render_png=None, noshadow_png=None,
-             noshadow_exr=None, shadow_mode="NONE", linear_render=False, progress=None):
+             noshadow_exr=None, shadow_mode="NONE", progress=None):
     """Read the EXR (and the PNGs) and write the PSD. Returns a short summary."""
     w, h = f.size
     alpha_name = find_alpha(f, layer_prefix)
@@ -282,14 +284,6 @@ def assemble(settings, f, layer_prefix, render_png=None, noshadow_png=None,
     render = None
     if render_png:
         render = load_png_rgba(render_png)
-    elif linear_render:
-        rgb = find_rgb(f, layer_prefix, "Combined") or find_rgb(f, "", "")
-        if rgb:
-            c = pass_rgb(f, rgb)
-            a = alpha[..., None]
-            straight = np.where(a > 1e-6, c / np.maximum(a, 1e-6), 0.0)
-            render = np.concatenate([build.to_u8(build.linear_to_srgb(straight)),
-                                     build.to_u8(alpha)[..., None]], axis=-1)
 
     extras = []
     if settings.use_flat:
@@ -317,13 +311,6 @@ def assemble(settings, f, layer_prefix, render_png=None, noshadow_png=None,
             shadows = build.shadow_alpha(build.shadow_ratio(pass_rgb(f, with_s),
                                                             pass_rgb(noshadow_exr, without)))
             shadows_visible = False  # the Render already has them
-    elif shadow_mode == "EXR":
-        for pname in ("Shadow Catcher", "Shadow"):
-            names = find_rgb(f, layer_prefix, pname)
-            if names:
-                shadows = build.shadow_alpha(build.luminance(pass_rgb(f, names)))
-                shadows_visible = pname == "Shadow Catcher"
-                break
     if progress:
         progress(0.3)
 
@@ -343,20 +330,38 @@ def assemble(settings, f, layer_prefix, render_png=None, noshadow_png=None,
             list(groups)]
 
 
-def render_normal_masks(context, settings, tmp):
-    """Quick extra render (EEVEE) with the Normal Masks override. Returns a mask group
-    ("Normal Masks", [(name, coverage)]) or None."""
-    scene, vl = context.scene, context.view_layer
-    path = os.path.join(tmp, "normals.exr")
+def render_extra_masks(context, settings, tmp):
+    """Quick extra render (EEVEE) for Normal Masks and per-instance masks.
+    Returns (normal group or None, [(instance number, coverage)])."""
+    scene = context.scene
+    normal = settings.use_normal_masks
+    split = []
+    if settings.use_object_masks and settings.split_instances:
+        split = sorted(normals.instancers(context))
+        rand_split = sorted(normals.other_instanced(context))
+    else:
+        rand_split = []
+    if not normal and not split and not rand_split:
+        return None, []
+    path = os.path.join(tmp, "masks.exr")
 
     def save():
-        save_render(scene, path, "EXR")
+        # ids and normals are exact in half float; uncompressed reads back fastest
+        save_render(scene, path, "EXR", depth="16", codec="NONE")
         return exr.EXRFile(path)
-    ids, nrm, s, dirs, objects = normals.render(context, settings, save)
+    mr = normals.render(context, settings, save, normal=normal, split=split, rand_split=rand_split)
     skip = build.parse_patterns(settings.skip_names)
-    out = [(n, m) for n, m in normals.named_masks(context, settings, ids, nrm, s, dirs, objects)
-           if not build._skip(n, skip)]
-    return ("Normal Masks", out) if out else None
+    group = None
+    if normal:
+        group = normals.normal_masks(context, settings, mr) or None
+    inst = normals.instance_coverage(mr) if (split or rand_split) else []
+    return group, inst
+
+
+def merge_instances(groups, inst):
+    """Object masks cut by Geometry Nodes instance: one mask per instance."""
+    return [(t, normals.piece_names(normals.split_by_instance(m, inst) if inst else m)
+             if t.startswith("Object Masks") else m) for t, m in groups]
 
 
 def write(settings, path, parts):
@@ -409,6 +414,10 @@ class NKPAINT_OT_render(Operator):
         if scene.camera is None:
             self.report({"ERROR"}, "The scene has no camera")
             return {"CANCELLED"}
+        if not (st.use_render or st.use_flat or st.use_object_masks or st.use_material_masks
+                or st.use_normal_masks or st.use_shadows):
+            self.report({"ERROR"}, "Nothing to save: turn on at least one layer")
+            return {"CANCELLED"}
         try:
             path = output_path(context, st)
         except RuntimeError as e:
@@ -423,10 +432,9 @@ class NKPAINT_OT_render(Operator):
                     vl, st.use_flat, st.use_object_masks, st.use_material_masks,
                     mode == "CATCHER"):
                 noshadow_exr = noshadow_png = None
-                normal_group = None
-                if st.use_normal_masks:  # first, so the render window ends on the real render
-                    normal_group = render_normal_masks(context, st, tmp)
-                    prog(0.05)
+                # first, so the render window ends on the real render
+                normal_group, inst_masks = render_extra_masks(context, st, tmp)
+                prog(0.05)
                 if mode == "FULL":
                     with ShadowsOff(scene):
                         bpy.ops.render.render(layer=vl.name)
@@ -438,14 +446,19 @@ class NKPAINT_OT_render(Operator):
                 bpy.ops.render.render(layer=vl.name)
                 save_render(scene, os.path.join(tmp, "render.exr"), "EXR")
                 save_render(scene, os.path.join(tmp, "render.png"), "PNG")
-            if st.keep_exr:
-                shutil.copyfile(os.path.join(tmp, "render.exr"), os.path.splitext(path)[0] + ".exr")
             f = exr.EXRFile(os.path.join(tmp, "render.exr"))
             parts = assemble(st, f, vl.name, render_png=os.path.join(tmp, "render.png"),
                              noshadow_png=noshadow_png, noshadow_exr=noshadow_exr,
                              shadow_mode=mode)
+            parts[-1] = merge_instances(parts[-1], inst_masks)
             if normal_group:
-                parts[-1].append(normal_group)
+                objs = [] if st.normal_group == "DIRECTION" else next(
+                    (m for t, m in parts[-1] if t.startswith("Object Masks")), [])
+                skip = build.parse_patterns(st.skip_names)
+                named = [(n, m) for n, m in normals.name_after_objects(normal_group, objs)
+                         if not build._skip(n, skip)]
+                if named:
+                    parts[-1].append(("Normal Masks", named))
             summary = write(st, path, parts)
         except (RuntimeError, exr.EXRError, OSError) as e:
             self.report({"ERROR"}, "Paintover PSD: %s" % e)
@@ -454,71 +467,6 @@ class NKPAINT_OT_render(Operator):
             shutil.rmtree(tmp, ignore_errors=True)
         self.report({"INFO"}, "Saved %s (%s, %.0fs)" % (os.path.basename(path), summary,
                                                          time.time() - t0))
-        if st.open_folder:
-            open_folder(path)
-        return {"FINISHED"}
-
-
-class NKPAINT_OT_export_last(Operator):
-    bl_idname = "nk_paintover.export_last"
-    bl_label = "Export Last Render"
-    bl_description = ("Save the render that is already in the render window as a layered PSD. "
-                      "Masks, flat colors and catcher shadows only appear if those passes were on "
-                      "when you rendered")
-
-    def execute(self, context):
-        scene, vl = context.scene, context.view_layer
-        st = scene.nk_paintover
-        try:
-            path = output_path(context, st)
-        except RuntimeError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
-        tmp = tempfile.mkdtemp(prefix="nk_paintover_")
-        try:
-            save_render(scene, os.path.join(tmp, "render.exr"), "EXR")
-            save_render(scene, os.path.join(tmp, "render.png"), "PNG")
-            f = exr.EXRFile(os.path.join(tmp, "render.exr"))
-            prefix = vl.name if find_alpha(f, vl.name) else f.parts[0].name.split(".")[0]
-            mode = "CATCHER" if st.use_shadows else "NONE"
-            parts = assemble(st, f, prefix, render_png=os.path.join(tmp, "render.png"),
-                             shadow_mode=mode)
-            summary = write(st, path, parts)
-        except (RuntimeError, exr.EXRError, OSError) as e:
-            self.report({"ERROR"}, "Paintover PSD: %s" % e)
-            return {"CANCELLED"}
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        self.report({"INFO"}, "Saved %s (%s)" % (os.path.basename(path), summary))
-        if st.open_folder:
-            open_folder(path)
-        return {"FINISHED"}
-
-
-class NKPAINT_OT_convert_exr(Operator, ImportHelper):
-    bl_idname = "nk_paintover.convert_exr"
-    bl_label = "Convert EXR to PSD"
-    bl_description = ("Turn a multilayer EXR with Cryptomatte (from Blender or another app) into "
-                      "a layered PSD next to it. The Render layer uses a plain sRGB conversion")
-    filename_ext = ".exr"
-    filter_glob: StringProperty(default="*.exr", options={"HIDDEN"})
-
-    def execute(self, context):
-        st = context.scene.nk_paintover
-        src = self.filepath
-        try:
-            with _Progress(context) as prog:
-                f = exr.EXRFile(src)
-                prefixes = sorted({n.split(".")[0] for n in f.index if n.count(".") >= 2})
-                prefix = next((p for p in prefixes if find_alpha(f, p)), prefixes[0] if prefixes else "")
-                parts = assemble(st, f, prefix, linear_render=True, shadow_mode="EXR",
-                                 progress=prog)
-                path = os.path.splitext(src)[0] + "_paintover.psd"
-                summary = write(st, path, parts)
-        except (RuntimeError, exr.EXRError, OSError, KeyError, IndexError) as e:
-            self.report({"ERROR"}, "Paintover PSD: %s" % e)
-            return {"CANCELLED"}
-        self.report({"INFO"}, "Saved %s (%s)" % (os.path.basename(path), summary))
         if st.open_folder:
             open_folder(path)
         return {"FINISHED"}
@@ -577,17 +525,12 @@ class NKPAINT_PT_panel(Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
 
-        col = layout.column()
-        col.scale_y = 1.4
-        col.operator("nk_paintover.render", icon="RENDER_STILL")
-        row = layout.row(align=True)
-        row.operator("nk_paintover.export_last", text="PSD from Last Render", icon="IMAGE_DATA")
-        row.operator("nk_paintover.convert_exr", text="PSD from EXR File...", icon="FILE_IMAGE")
-
         box = layout.column(heading="Layers")
         box.prop(st, "use_render")
         box.prop(st, "use_flat")
         box.prop(st, "use_object_masks")
+        if st.use_object_masks:
+            box.prop(st, "split_instances")
         box.prop(st, "use_material_masks")
         box.prop(st, "use_normal_masks")
         if st.use_normal_masks:
@@ -624,8 +567,11 @@ class NKPAINT_PT_panel(Panel):
         col = layout.column()
         col.prop(st, "directory")
         col.prop(st, "file_name")
-        col.prop(st, "keep_exr")
         col.prop(st, "open_folder")
+
+        col = layout.column()
+        col.scale_y = 1.4
+        col.operator("nk_paintover.render", icon="RENDER_STILL")
 
 
 def menu_render(self, context):
@@ -633,8 +579,7 @@ def menu_render(self, context):
     self.layout.operator("nk_paintover.render", icon="RENDER_STILL")
 
 
-classes = (NKPAINT_Settings, NKPAINT_OT_render, NKPAINT_OT_export_last, NKPAINT_OT_convert_exr,
-           NKPAINT_OT_preview_normals, NKPAINT_OT_make_catcher, NKPAINT_PT_panel)
+classes = (NKPAINT_Settings, NKPAINT_OT_render, NKPAINT_OT_preview_normals, NKPAINT_OT_make_catcher, NKPAINT_PT_panel)
 
 
 @bpy.app.handlers.persistent
@@ -642,10 +587,17 @@ def _stop_preview(*_):
     normals.preview_stop()
 
 
+@bpy.app.handlers.persistent
+def _cleanup(*_):
+    normals.cleanup_leftovers()
+
+
 def register():
     for h in (bpy.app.handlers.save_pre, bpy.app.handlers.load_pre):
         if _stop_preview not in h:
             h.append(_stop_preview)
+    if _cleanup not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_cleanup)
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.Scene.nk_paintover = PointerProperty(type=NKPAINT_Settings)
@@ -657,6 +609,8 @@ def unregister():
     for h in (bpy.app.handlers.save_pre, bpy.app.handlers.load_pre):
         if _stop_preview in h:
             h.remove(_stop_preview)
+    if _cleanup in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_cleanup)
     bpy.types.TOPBAR_MT_render.remove(menu_render)
     del bpy.types.Scene.nk_paintover
     for c in reversed(classes):
