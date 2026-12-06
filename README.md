@@ -6,7 +6,7 @@ Each add-on lives in its own folder under [`addons/`](addons), with a step-by-st
 
 | Add-on | What it does | Blender |
 |---|---|---|
-| [Texturing Tools](addons/texturing-tools) | Painting tools for the artist: editable round brushes, color variation per stroke, seamless blur, normals from your painting | 4.2+ |
+| [Texturing Tools](addons/texturing-tools) | Painting tools for the artist: editable round brushes, color variation per stroke, seamless blur, normals from your painting | 5.2+ |
 | [Vector Draw](addons/vector-draw) | Illustrator-style vector drawing on curves: pen, live shapes, Shape Builder, Repeat, snapping | 4.2+ |
 | [Vector Texturing](addons/vector-texturing) | Illustrate with vectors directly on the mesh, projected into the texture, with blur and roughen edges on top | 4.2+ |
 | [Curve Sync](addons/curve-sync) | See the final NLA curve in the Graph Editor, and a scene's curves right on its strip in the Video Sequencer, to sync timing | 4.4+ |
@@ -26,8 +26,8 @@ Each add-on lives in its own folder under [`addons/`](addons), with a step-by-st
 Download the add-on's file from [Releases](../../releases) (or from its folder here), then in Blender go to **Edit > Preferences > Add-ons > Install from Disk**, pick the file and enable it.
 
 - Single `.py` add-ons can be installed as they are.
-- Folder add-ons (Texturing Tools, Vector Texturing, Vector Draw, Paintover PSD, Curve Sync, Motion Path, Session Recorder) install from the `.zip` in Releases.
-- MoGraph Live has one `.zip` per system (macOS Apple Silicon, Windows, Linux), because it ships a compiled engine. Install it with **Edit > Preferences > Get Extensions > Install from Disk**.
+- Folder add-ons (Vector Texturing, Vector Draw, Paintover PSD, Curve Sync, Motion Path, Session Recorder) install from the `.zip` in Releases.
+- MoGraph Live and Texturing Tools have one `.zip` per system (macOS Apple Silicon, Windows, Linux), because they ship a compiled engine. Install them with **Edit > Preferences > Get Extensions > Install from Disk**.
 
 ## Feedback
 

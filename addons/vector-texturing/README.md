@@ -12,6 +12,7 @@ It's like illustrating in Adobe Illustrator directly on the mesh, already seeing
 - **Dashes, Taper and Wave** for the stroke.
 - **Modifiers**: Blur, and Roughen Edges, which breaks up the outline with noise for a hand-drawn look (inside / outside reach, size, detail, a color ramp, Evolution and Boil).
 - **Animation**: keyframe almost any setting and the texture redraws on every frame, in the viewport and in renders.
+- **Fast redraws**: editing a layer only redraws that layer and the ones above it, and Blur and Roughen Edges only process the area around the painted pixels. Version 1.1 is about 2× faster than 1.0.
 - Works alongside Ucupaint.
 
 **Important:** give Vector Texturing its own image (for example a separate Ucupaint layer). Every update clears that image and redraws only the vector shapes.

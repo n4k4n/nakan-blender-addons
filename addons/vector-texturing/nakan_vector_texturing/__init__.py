@@ -5,7 +5,7 @@ rasterized into a mesh's UV image texture, live."""
 bl_info = {
     "name": "Nakan Vector Texturing",
     "author": "Nakan + Claude",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Nakan Vector Texturing",
     "description": "Illustrator-style vector layers (curves and text) projected on a mesh and rasterized "
@@ -1988,11 +1988,17 @@ def unregister():
             if h is fn or (getattr(h, "__name__", "") == fn.__name__ and
                            getattr(h, "__module__", "") == fn.__module__):
                 lst.remove(h)
-    del bpy.types.Scene.vl_pin_set
-    del bpy.types.Scene.vl_active_set
-    del bpy.types.Collection.vl_group
-    del bpy.types.Collection.vl_set
-    del bpy.types.Object.vl
+    for owner, attr in ((bpy.types.Scene, "vl_pin_set"), (bpy.types.Scene, "vl_active_set"),
+                        (bpy.types.Collection, "vl_group"), (bpy.types.Collection, "vl_set"),
+                        (bpy.types.Object, "vl")):
+        try:
+            delattr(owner, attr)
+        except Exception:
+            pass
+    # keep going if one class is already gone, so a reload never leaves half the add-on behind
     for c in reversed(classes):
-        bpy.utils.unregister_class(c)
+        try:
+            bpy.utils.unregister_class(c)
+        except Exception:
+            pass
     bridge.clear_cache()

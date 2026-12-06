@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Nakan Texturing Tools",
     "author": "Nakan + Claude",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
     "location": "3D View / Image Editor > Sidebar (N) > Nakan Texturing Tools  |  Alt+V no Texture Paint",
     "description": "Elliptical tip, automatic spacing, align to normal, restrict to the clicked face, color variation, painting on two layers (primary and secondary color), seamless blur and distort on the mesh surface, 2D blur on the texture and normals from colors. Vector layers are a separate add-on: Nakan Vector Texturing",
@@ -18,6 +18,8 @@ from mathutils import Vector, Matrix
 from bpy_extras import view3d_utils
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ExportHelper, ImportHelper
+
+from . import accel
 
 TIP_NAME = "PaintingTools_TipMask"
 TIP_RES = 256
@@ -1596,6 +1598,24 @@ def _surface_sample(me, mw, uv_name, tri_ok, tri_sel, w, h, want_normals=False):
     selcov = np.zeros(w * h, bool)
     pos = np.zeros((w * h, 3), np.float32)
 
+    if accel.HAVE:
+        ok_t = np.nonzero(tri_ok)[0]
+        order = ok_t[np.argsort(m[ok_t], kind="stable")]
+        nrm_a = nrm if want_normals else np.zeros((1, 3), np.float32)
+        NV_a = NV if want_normals else np.zeros((1, 3, 3), np.float32)
+        sel = np.ascontiguousarray(tri_sel, bool)
+        args = (np.ascontiguousarray(uvp, np.float32), np.ascontiguousarray(P, np.float32),
+                np.ascontiguousarray(NV_a, np.float32))
+        accel.surface_sample(order, m, *args, False, sel, w, h, covered, selcov, pos, nrm_a,
+                             bool(want_normals))
+        if (~sel[ok_t]).any():  # border pixels: the selected faces win
+            accel.surface_sample(order, m, *args, True, sel, w, h, covered, selcov, pos, nrm_a,
+                                 bool(want_normals))
+        if want_normals:
+            nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+            return covered, selcov, pos, nrm
+        return covered, selcov, pos
+
     for mv in np.unique(m[tri_ok]):
         tris = np.nonzero(tri_ok & (m == mv))[0]
         ii, jj = np.meshgrid(np.arange(mv + 1), np.arange(mv + 1), indexing="ij")
@@ -1695,6 +1715,9 @@ class _CellIndex:
         self.cmap[self.bmap[bl].astype(np.int64) * _BRICK ** 3 + loc] = np.arange(len(self.keys), dtype=np.int32)
 
     def _split(self, q):
+        if accel.HAVE:
+            return accel.brick_split(np.ascontiguousarray(q, np.int64), self.DYZ, self.DZ,
+                                     self.BY, self.BZ, _BRICK)
         x = q // self.DYZ
         r = q - x * self.DYZ
         y = r // self.DZ
@@ -1710,6 +1733,9 @@ class _CellIndex:
         if self.mode == 'dense':
             return self.map[q], self.mask[q]
         if self.mode == 'brick':
+            if accel.HAVE:
+                return accel.brick_find(np.ascontiguousarray(q, np.int64), self.DYZ, self.DZ,
+                                        self.BY, self.BZ, _BRICK, self.bmap, self.cmap)
             bl, loc = self._split(q)
             slot = self.bmap[bl]
             okb = slot >= 0
@@ -1732,6 +1758,8 @@ def _dilate_keys(keys, deltas, dims):
     B3 = _BRICK ** 3
 
     def split(q):
+        if accel.HAVE:
+            return accel.brick_split(np.ascontiguousarray(q, np.int64), DYZ, DZ, BY, BZ, _BRICK)
         x = q // DYZ
         r = q - x * DYZ
         y = r // DZ
@@ -1768,104 +1796,133 @@ def _dilate_keys(keys, deltas, dims):
 def _grid_blur(pos, vals, radius, min_cell, area, res=3):
     """3D Gaussian along the surface.
 
-    1. Each pixel is splatted (trilinear) onto the 8 grid nodes around it.
-       Pixels that fall in the same cell are summed together (bincount), so the
-       heavy work is done per cell, not per pixel.
-    2. Separable Gaussian (x, y, z) only on the nodes near the surface.
-    3. Read back with the same trilinear weights.
+    1. Each pixel is added to its nearest grid node (bincount: the heavy work is per
+       node, not per pixel).
+    2. Separable Gaussian (x, y, z) only on the nodes near the surface. The neighbors of
+       every node along an axis are looked up once and then followed as a chain.
+    3. Read back with trilinear weights.
+    The nearest-node splat adds cs^2/12 of spread, less than the trilinear splat it
+    replaces (cs^2/6): the Gaussian is widened by the difference so the result keeps
+    the same size as before.
     vals: (N, C). Returns (mean (N, C), cell size)."""
     sigma = max(radius / 2.0, 1e-6)
     cs = max(radius / max(res, 1), min_cell, 1e-6)
     # limit the number of cells (memory); very small radii come out a bit smoother
     if area > 0 and area / (cs * cs) > _MAX_BLUR_CELLS:
         cs = math.sqrt(area / _MAX_BLUR_CELLS)
-    k = int(max(1, min(16, math.ceil(2.0 * sigma / cs))))
-    sc = max(sigma / cs, 0.35)
+    sg = math.sqrt(sigma * sigma + cs * cs / 12.0)
+    k = int(max(1, min(16, math.ceil(2.0 * sg / cs))))
+    sc = max(sg / cs, 0.35)
     w1 = np.exp(-0.5 * (np.arange(-k, k + 1) / sc) ** 2)
     w1 = (w1 / w1.sum()).astype(np.float32)
 
-    g = (pos - pos.min(0)) / cs
-    b = np.floor(g).astype(np.int64)
-    f = (g - b).astype(np.float32)
-    del g
-    sh = 2 * k + 3  # margin: nodes (+1) + dilation (k) + Gaussian steps (k)
-    dims = b.max(0) + 2 * sh + 3
+    g = ((pos - pos.min(0)) / cs).astype(np.float32)
+    sh = k + 2
+    dims = np.floor(g.max(0)).astype(np.int64) + 2 * sh + 3
     DZ = int(dims[2])
     DYZ = int(dims[1] * dims[2])
     P = int(dims[0]) * DYZ
     dense = P <= _DENSE_LIMIT
-    offs_c = [dx * DYZ + dy * DZ + dz for dx, dy, dz in _CORNERS]
-
-    bk = (b[:, 0] + sh) * DYZ + (b[:, 1] + sh) * DZ + (b[:, 2] + sh)
-    del b
-    if dense:
-        occ = _CellIndex(np.zeros(P, bool), True)
-        occ.mask[bk] = True
-        occ = _CellIndex(occ.mask, True)
-        binv = occ.map[bk]
-        ub = occ.keys
-        del occ
-    else:
-        ub, binv = np.unique(bk, return_inverse=True)
-    del bk
-    U = len(ub)
-    W = _corner_weights(f)
-    del f
-
-    if dense:
-        m = np.zeros(P, bool)
-        for o in offs_c:
-            m[ub + o] = True
-        nodes = _CellIndex(m, True)
-    else:
-        nodes = _CellIndex(np.unique(np.concatenate([ub + o for o in offs_c])), False, dims)
+    n = np.rint(g).astype(np.int64)
+    nk = (n[:, 0] + sh) * DYZ + (n[:, 1] + sh) * DZ + (n[:, 2] + sh)
+    del n
+    nodes_k, ninv = np.unique(nk, return_inverse=True)
+    del nk
     C = vals.shape[1]
-    S = np.zeros((len(nodes), C + 1))
-    for wc, o in zip(W, offs_c):
-        idx, _ok = nodes.find(ub + o)
-        for ch in range(C):
-            S[idx, ch] += np.bincount(binv, weights=wc * vals[:, ch], minlength=U)
-        S[idx, C] += np.bincount(binv, weights=wc, minlength=U)
+    U = len(nodes_k)
+    S = np.empty((U, C + 1), np.float32)
+    for ch in range(C):
+        S[:, ch] = np.bincount(ninv, weights=vals[:, ch], minlength=U)
+    S[:, C] = np.bincount(ninv, minlength=U)
+    del ninv
 
     # Gaussian domain: nodes dilated k times on each axis
     if dense:
-        dm = nodes.mask.reshape(int(dims[0]), int(dims[1]), DZ)
+        dm = np.zeros(P, bool)
+        dm[nodes_k] = True
+        dm = dm.reshape(int(dims[0]), int(dims[1]), DZ)
         for axis in range(3):
             src = dm
             dm = src.copy()
-            n = src.shape[axis]
+            nn = src.shape[axis]
             for st in range(1, k + 1):
-                a = [slice(None)] * 3
+                a_ = [slice(None)] * 3
                 bb = [slice(None)] * 3
-                a[axis] = slice(st, n)
-                bb[axis] = slice(0, n - st)
-                dm[tuple(a)] |= src[tuple(bb)]
-                dm[tuple(bb)] |= src[tuple(a)]
+                a_[axis] = slice(st, nn)
+                bb[axis] = slice(0, nn - st)
+                dm[tuple(a_)] |= src[tuple(bb)]
+                dm[tuple(bb)] |= src[tuple(a_)]
         D = _CellIndex(dm.ravel(), True)
-        del dm
+        del dm, src
     else:
         offs = np.arange(-k, k + 1, dtype=np.int64)
-        Dk = nodes.keys
+        Dk = nodes_k
         for stride in (DYZ, DZ, 1):
             Dk = _dilate_keys(Dk, offs * stride, dims)
         D = _CellIndex(Dk, False, dims)
     nD = len(D)
-    V = np.zeros((nD + 1, C + 1), np.float32)  # last row = zero (missing neighbor)
-    V[D.find(nodes.keys)[0]] = S
-    del S, nodes
+    # channel-planar (C+1, nD+1): gathering one channel at a time is much faster;
+    # the last column stays zero (missing neighbor)
+    V = np.zeros((C + 1, nD + 1), np.float32)
+    V[:, D.find(nodes_k)[0]] = S.T
+    del S
+    tmp = None if accel.HAVE else np.empty((C + 1, nD), np.float32)
     for stride in (DYZ, DZ, 1):
-        Vn = np.zeros_like(V)
-        for j, o in enumerate(range(-k, k + 1)):
-            i, ok = D.find(D.keys + o * stride)
-            i = np.where(ok, i, nD)
-            Vn[:nD] += w1[j] * V[i]
+        i, ok = D.find(D.keys + stride)
+        nxt = np.append(np.where(ok, i, nD), nD).astype(np.intp)
+        i, ok = D.find(D.keys - stride)
+        prv = np.append(np.where(ok, i, nD), nD).astype(np.intp)
+        del i, ok
+        if accel.HAVE:
+            V = accel.gauss_axis(V, nxt, prv, w1, k)
+            continue
+        Vn = np.empty_like(V)
+        np.multiply(V[:, :nD], w1[k], out=Vn[:, :nD])
+        Vn[:, nD] = 0
+        ip = np.arange(nD, dtype=np.intp)
+        im = ip.copy()
+        for o in range(1, k + 1):
+            ip = nxt[ip]
+            im = prv[im]
+            np.take(V, ip, axis=1, out=tmp)
+            tmp *= w1[k + o]
+            Vn[:, :nD] += tmp
+            np.take(V, im, axis=1, out=tmp)
+            tmp *= w1[k - o]
+            Vn[:, :nD] += tmp
         V = Vn
+        del nxt, prv, ip, im
+    del tmp
 
-    out = np.zeros((len(pos), C + 1), np.float32)
-    for wc, o in zip(W, offs_c):
-        Vc = V[D.find(ub + o)[0]]  # corner value, once per cell
-        out += wc[:, None] * Vc[binv]
-    return out[:, :C] / np.maximum(out[:, C:C + 1], 1e-12), cs
+    # trilinear read back: lattice cell of each pixel, corners looked up once per cell
+    b = np.floor(g).astype(np.int64)
+    f = g - b
+    del g
+    bk = (b[:, 0] + sh) * DYZ + (b[:, 1] + sh) * DZ + (b[:, 2] + sh)
+    del b
+    ub, binv = np.unique(bk, return_inverse=True)
+    binv = binv.astype(np.intp)
+    del bk
+    if accel.HAVE:
+        cidx = np.empty((len(ub), 8), np.intp)
+        for j, (dx, dy, dz) in enumerate(_CORNERS):
+            idx, ok = D.find(ub + (dx * DYZ + dy * DZ + dz))
+            cidx[:, j] = np.where(ok, idx, nD)
+        out = accel.readback(V, cidx, binv, np.ascontiguousarray(f, np.float32))
+        return out[:, :C] / np.maximum(out[:, C:C + 1], 1e-12), cs
+    fx, fy, fz = f[:, 0], f[:, 1], f[:, 2]
+    gx, gy, gz = 1.0 - fx, 1.0 - fy, 1.0 - fz
+    out = np.zeros((C + 1, len(pos)), np.float32)
+    tmp = np.empty((C + 1, len(pos)), np.float32)
+    for dx, dy, dz in _CORNERS:
+        wc = (fx if dx else gx) * (fy if dy else gy) * (fz if dz else gz)
+        idx, ok = D.find(ub + (dx * DYZ + dy * DZ + dz))
+        Vc = np.take(V, np.where(ok, idx, nD), axis=1)  # corner value, once per cell
+        np.take(Vc, binv, axis=1, out=tmp)
+        tmp *= wc
+        out += tmp
+    del tmp
+    return (out[:C] / np.maximum(out[C], 1e-12)).T, cs
 
 
 def _dilate_into(img_px, filled, allowed, iters):
@@ -1927,13 +1984,14 @@ def _prepare_key(context, obj, img, want_normals):
 def _surface_prepare(context, obj, img, want_normals=False):
     """Map the image pixels onto the mesh surface (respecting material and Face Mask).
     The result is cached while the mesh, UV, selection and image don't change."""
+    want_normals = True  # baked once with normals: blur, distort and normals share it
     key, _ = _prepare_key(context, obj, img, want_normals)
     cached = _PREP_CACHE.get("info")
     if cached is not None and _PREP_CACHE.get("key") == key and (cached["nrm"] is not None or not want_normals):
         return cached
     _PREP_CACHE.clear()
     info = _surface_prepare_uncached(context, obj, img, want_normals)
-    _PREP_CACHE.update(key=key, info=info)
+    _PREP_CACHE.update(key=key, info=info, owner=(obj.name, img.name, tuple(img.size)))
     return info
 
 
@@ -2066,6 +2124,16 @@ class _SurfaceSampler:
         C = self.C
         out = np.zeros((len(q), C), np.float32)
         done = np.zeros(len(q), bool)
+        if accel.HAVE:
+            q64 = np.ascontiguousarray(q, np.float64)
+            org = np.asarray(self.origin, np.float64)
+            for c, dims, keys, S in self.levels:
+                idx = np.nonzero(~done)[0]
+                if len(idx) == 0:
+                    break
+                accel.sample_level(keys, np.ascontiguousarray(S, np.float32), org, float(c),
+                                   np.asarray(dims, np.int64), q64, idx, out, done)
+            return out, done
         for c, dims, keys, S in self.levels:
             idx = np.nonzero(~done)[0]
             if len(idx) == 0:
@@ -2091,31 +2159,37 @@ _GRAD3 = np.array([(1, 1, 0), (-1, 1, 0), (1, -1, 0), (-1, -1, 0), (1, 0, 1), (-
                    (1, 1, 0), (-1, 1, 0), (0, -1, 1), (0, -1, -1)], np.float32)
 
 
+_GX, _GY, _GZ = (np.ascontiguousarray(_GRAD3[:, i]) for i in range(3))
+
+
 def _perlin3(p, perm):
-    """Vectorized 3D Perlin noise. p: (N, 3). Returns (N,) in ~[-1, 1]."""
-    pi = np.floor(p).astype(np.int64)
-    pf = (p - pi).astype(np.float32)
-    pi &= 255
+    """Vectorized 3D Perlin noise. p: (N, 3). Returns (N,) in ~[-1, 1].
+    The hash chain is shared between corners (14 table reads instead of 24)."""
+    fl = np.floor(p)
+    pf = (p - fl).astype(np.float32)
+    pi = fl.astype(np.int64) & 255
     u = pf * pf * pf * (pf * (pf * 6 - 15) + 10)
     X, Y, Z = pi[:, 0], pi[:, 1], pi[:, 2]
-    res = None
-    vals = {}
-    for dx in (0, 1):
-        for dy in (0, 1):
-            for dz in (0, 1):
-                hsh = perm[perm[perm[X + dx] + Y + dy] + Z + dz] & 15
-                d = pf - np.array([dx, dy, dz], np.float32)
-                vals[(dx, dy, dz)] = (_GRAD3[hsh] * d).sum(1)
-    lx = lambda a, b: a + u[:, 0] * (b - a)
-    ly = lambda a, b: a + u[:, 1] * (b - a)
-    x00 = lx(vals[(0, 0, 0)], vals[(1, 0, 0)])
-    x10 = lx(vals[(0, 1, 0)], vals[(1, 1, 0)])
-    x01 = lx(vals[(0, 0, 1)], vals[(1, 0, 1)])
-    x11 = lx(vals[(0, 1, 1)], vals[(1, 1, 1)])
-    y0 = ly(x00, x10)
-    y1 = ly(x01, x11)
-    res = y0 + u[:, 2] * (y1 - y0)
-    return res
+    x, y, z = pf[:, 0], pf[:, 1], pf[:, 2]
+    A = perm[X] + Y
+    B = perm[X + 1] + Y
+    AA, AB, BA, BB = perm[A] + Z, perm[A + 1] + Z, perm[B] + Z, perm[B + 1] + Z
+
+    def g(hidx, dx, dy, dz):
+        h = perm[hidx] & 15
+        return _GX[h] * (x - dx) + _GY[h] * (y - dy) + _GZ[h] * (z - dz)
+    ux, uy, uz = u[:, 0], u[:, 1], u[:, 2]
+    g000 = g(AA, 0, 0, 0); g100 = g(BA, 1, 0, 0)
+    x00 = g000 + ux * (g100 - g000)
+    g010 = g(AB, 0, 1, 0); g110 = g(BB, 1, 1, 0)
+    x10 = g010 + ux * (g110 - g010)
+    g001 = g(AA + 1, 0, 0, 1); g101 = g(BA + 1, 1, 0, 1)
+    x01 = g001 + ux * (g101 - g001)
+    g011 = g(AB + 1, 0, 1, 1); g111 = g(BB + 1, 1, 1, 1)
+    x11 = g011 + ux * (g111 - g011)
+    y0 = x00 + uy * (x10 - x00)
+    y1 = x01 + uy * (x11 - x01)
+    return y0 + uz * (y1 - y0)
 
 
 def _fbm_vector(p, octaves, seed):
@@ -2123,6 +2197,9 @@ def _fbm_vector(p, octaves, seed):
     perm = rng.permutation(256)
     perm = np.concatenate([perm, perm, perm]).astype(np.int64)
     offs = rng.uniform(0, 256, (3, 3)).astype(np.float32)
+    if accel.HAVE:
+        return accel.fbm_vector(np.ascontiguousarray(p, np.float64), int(octaves), perm,
+                                offs.astype(np.float64))
     out = np.zeros((len(p), 3), np.float32)
     amp, freq, total = 1.0, 1.0, 0.0
     for _ in range(max(1, octaves)):
@@ -2719,6 +2796,46 @@ class PTL_OT_blur_surface(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class PTL_OT_bake_surface(bpy.types.Operator):
+    """Bake the surface map now (where every texture pixel sits on the mesh, and its normal),
+    like the mesh-map bake of Substance Painter. The surface filters reuse it until the mesh,
+    UVs, face mask or image change, so they start right away"""
+    bl_idname = "painting_tools.bake_surface"
+    bl_label = "Bake Surface Map"
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and obj.type == 'MESH'
+
+    def execute(self, context):
+        import time
+        img = _paint_target_image(context)
+        if img is None:
+            self.report({'WARNING'}, "No image being painted")
+            return {'CANCELLED'}
+        t0 = time.time()
+        try:
+            info = _surface_prepare(context, context.active_object, img, want_normals=True)
+            if accel.HAVE:  # compile the filters once (kept on disk afterwards)
+                _grid_blur(info["pos"][:2000], np.ones((min(2000, len(info["pos"])), 4), np.float32),
+                           info["texel"] * 20, info["texel"], info["area"], 3)
+                _fbm_vector(info["pos"][:100], 1, 0)
+        except Exception as e:
+            self.report({'WARNING'}, f"Bake: {e}")
+            return {'CANCELLED'}
+        _redraw_all(context)
+        self.report({'INFO'}, f"Surface map: {len(info['tex']):,} pixels in {time.time() - t0:.1f}s")
+        return {'FINISHED'}
+
+
+def _bake_status(context, img):
+    obj = context.active_object
+    own = _PREP_CACHE.get("owner")
+    return bool(obj and img and own == (obj.name, img.name, tuple(img.size)))
+
+
 class PTL_OT_blur_uv(bpy.types.Operator):
     """Apply the blur to the whole texture, in UV space (seams may show)"""
     bl_idname = "painting_tools.blur_uv"
@@ -3065,6 +3182,14 @@ class PTL_PT_filters(_PTLSub, bpy.types.Panel):
         else:
             info.label(text="Turn on Face Mask to limit it to faces")
         row = layout.row(align=True)
+        baked = _bake_status(context, img)
+        row.operator("painting_tools.bake_surface", icon='CHECKMARK' if baked else 'RENDER_STILL',
+                     text="Surface Map Baked" if baked else "Bake Surface Map")
+        if not accel.HAVE:
+            note = layout.row()
+            note.active = False
+            note.label(text="Standard speed (numba not found)", icon='INFO')
+        row = layout.row(align=True)
         row.operator("painting_tools.blur_undo", text="Undo", icon='LOOP_BACK')
         n = len(_BLUR_BACKUPS.get(img.name, [])) if img else 0
         sub = row.row(align=True)
@@ -3264,7 +3389,7 @@ classes = (PTL_ColorItem, PTL_Props, PTL_UL_colors, PTL_OT_pal_add, PTL_OT_pal_a
            PTL_OT_pal_remove, PTL_OT_pal_move, PTL_OT_pal_use, PTL_OT_pal_export, PTL_OT_pal_import, PTL_OT_tip_apply, PTL_OT_tip_remove, PTL_OT_align_to_surface,
            PTL_OT_stroke_watch, PTL_OT_region_clear, PTL_OT_dual_recorder,
            PTL_OT_dual_swap, PTL_OT_sample_secondary, PTL_OT_mid_color,
-           PTL_OT_blur_uv, PTL_OT_blur_surface, PTL_OT_blur_undo, PTL_OT_distort_surface, PTL_OT_normals_from_colors,
+           PTL_OT_blur_uv, PTL_OT_bake_surface, PTL_OT_blur_surface, PTL_OT_blur_undo, PTL_OT_distort_surface, PTL_OT_normals_from_colors,
            PTL_PT_panel, PTL_PT_brush, PTL_PT_colors, PTL_PT_color_manager, PTL_PT_color_vary,
            PTL_PT_dual, PTL_PT_view, PTL_PT_filters, PTL_PT_blur, PTL_PT_distort, PTL_PT_normals,
            PTL_PT_blur_image_editor)

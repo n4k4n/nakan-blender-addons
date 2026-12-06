@@ -689,11 +689,24 @@ def render_set(coll, depsgraph=None, force=False):
         if s.keep_background and s.background_color[3] > 0:
             buf[:] = _color(s.background_color, bool(img.is_float))
         bufs[img.name] = buf
+    n_users = {}
+    for r in results:
+        n_users[r["img"].name] = n_users.get(r["img"].name, 0) + 1
     for r in results:
         pm = r["pm"]
-        rgba = core.composite(pm, r["frags"])
+        rgba = core.composite(pm, r["frags"], r["cache"])
         tex, rgba = core.resolve_texels(pm, rgba)
         buf = bufs[r["img"].name]
+        if n_users[r["img"].name] == 1:
+            # the only object on this image: nothing under it but the background
+            if s.keep_background and s.background_color[3] > 0:
+                bg = buf[0].copy()
+                a = rgba[:, 3:4]
+                out_a = a + bg[3] * (1 - a)
+                out_rgb = rgba[:, :3] * a + bg[:3] * bg[3] * (1 - a)
+                rgba = np.concatenate([out_rgb / np.maximum(out_a, 1e-9), out_a], 1)
+            buf[tex] = rgba
+            continue
         a = rgba[:, 3:4]
         dst = buf[tex]
         out_a = a + dst[:, 3:4] * (1 - a)

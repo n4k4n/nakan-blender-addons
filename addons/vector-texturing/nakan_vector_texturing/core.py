@@ -151,10 +151,16 @@ def build_position_map(uv, pos, nrm, width, height, margin=4, max_batch=1_000_00
         kx_all[okf] = 1 << np.ceil(np.log2(np.maximum(sx[okf], 1))).astype(np.int64)
         ky_all[okf] = 1 << np.ceil(np.log2(np.maximum(sy[okf], 1))).astype(np.int64)
     pairs = np.unique(np.stack([kx_all[okf], ky_all[okf]], 1), axis=0) if len(okf) else []
-    axf, ayf = ax.astype(np.float32), ay.astype(np.float32)
-    bxf, byf = bx.astype(np.float32), by.astype(np.float32)
-    cxf, cyf = cx.astype(np.float32), cy.astype(np.float32)
-    inv_area = (1.0 / np.where(ok, area, 1.0)).astype(np.float32)
+    # barycentric weights as edge functions: w = a*X + b*Y + c (per triangle constants,
+    # pre-divided by the area), evaluated at each triangle's bbox origin + grid offset
+    ia64 = 1.0 / np.where(ok, area, 1.0)
+    a0 = (by - cy) * ia64; b0 = (cx - bx) * ia64; c0 = (bx * cy - cx * by) * ia64
+    a1 = (cy - ay) * ia64; b1_ = (ax - cx) * ia64; c1 = (cx * ay - cy * ax) * ia64
+    base0 = (a0 * x0 + b0 * y0 + c0).astype(np.float32)
+    base1 = (a1 * x0 + b1_ * y0 + c1).astype(np.float32)
+    a0f, b0f = a0.astype(np.float32), b0.astype(np.float32)
+    a1f, b1f = a1.astype(np.float32), b1_.astype(np.float32)
+    sxm, sym = sx - 1, sy - 1
     for kx, ky in pairs:
         tris = okf[(kx_all[okf] == kx) & (ky_all[okf] == ky)]
         per = int(kx * ky)
@@ -162,16 +168,13 @@ def build_position_map(uv, pos, nrm, width, height, margin=4, max_batch=1_000_00
         g = np.arange(per)
         gx = (g % kx).astype(np.int64)
         gy = (g // kx).astype(np.int64)
+        gxf = gx.astype(np.float32)[None, :]
+        gyf = gy.astype(np.float32)[None, :]
         for s0 in range(0, len(tris), step):
             t = tris[s0:s0 + step]
-            X = x0[t, None] + gx[None, :]
-            Y = y0[t, None] + gy[None, :]
-            inb = (X <= x1[t, None]) & (Y <= y1[t, None])
-            Xf = X.astype(np.float32)
-            Yf = Y.astype(np.float32)
-            ia = inv_area[t, None]
-            w0 = ((bxf[t, None] - Xf) * (cyf[t, None] - Yf) - (byf[t, None] - Yf) * (cxf[t, None] - Xf)) * ia
-            w1 = ((cxf[t, None] - Xf) * (ayf[t, None] - Yf) - (cyf[t, None] - Yf) * (axf[t, None] - Xf)) * ia
+            inb = (gx[None, :] <= sxm[t, None]) & (gy[None, :] <= sym[t, None])
+            w0 = base0[t, None] + a0f[t, None] * gxf + b0f[t, None] * gyf
+            w1 = base1[t, None] + a1f[t, None] * gxf + b1f[t, None] * gyf
             w2 = 1.0 - w0 - w1
             eps = -1e-5
             inside = inb & (w0 >= eps) & (w1 >= eps) & (w2 >= eps)
@@ -182,7 +185,7 @@ def build_position_map(uv, pos, nrm, width, height, margin=4, max_batch=1_000_00
             b0 = w0[ti, gi][:, None]
             b1 = w1[ti, gi][:, None]
             b2 = w2[ti, gi][:, None]
-            flat = Y[ti, gi] * W + X[ti, gi]
+            flat = (y0[tt] + gy[gi]) * W + x0[tt] + gx[gi]
             bp = pos[tt, 0] * b0 + pos[tt, 1] * b1 + pos[tt, 2] * b2
             bn = nrm[tt, 0] * b0 + nrm[tt, 1] * b1 + nrm[tt, 2] * b2
             o = np.argsort(flat, kind="stable")
@@ -430,52 +433,118 @@ class StrokePaths:
             for name in ("length", "closed", "P0", "T0", "Pn", "Tn"):
                 setattr(self, name, np.array(getattr(self, name)))
 
-    def closest(self, pts, cand_fn, r, group=24):
+    def closest(self, pts, cand_fn, r, max_pairs=4_000_000):
         """For texels within r of any path: (idx, distance, arc param, path id).
-        cand_fn(lo, hi) -> indices into pts inside that box."""
+        cand_fn(lo, hi) -> indices into pts inside that box.
+
+        Segments are cut into pieces no longer than a grid cell; each piece is only
+        tested against the texels of the few grid cells around it, so the cost follows
+        the stroke's area instead of (texels in its box) x (segments)."""
+        e = np.zeros(0)
+        empty = (e.astype(np.int64), e, e, e.astype(np.int64))
         if not self.n:
-            e = np.zeros(0)
-            return e.astype(np.int64), e, e, e.astype(np.int64)
+            return empty
+        A, B = self.A, self.B
+        D = A.shape[1]
+        lo = np.minimum(A.min(0), B.min(0)) - r
+        hi = np.maximum(A.max(0), B.max(0)) + r
+        cand = np.asarray(cand_fn(lo, hi))
+        if not len(cand):
+            return empty
+        P = np.asarray(pts[cand], np.float64)
+        plo = P.min(0)
+        ext = np.maximum(P.max(0) - plo, 1e-12)
+        # cell: at least the stroke diameter; dense grid capped at ~16M cells
+        cap = 16_000_000 ** (1.0 / D)
+        c = max(2.0 * r, float(ext.max()) / cap, 1e-12)
+        dim = np.maximum(np.ceil(ext / c).astype(np.int64) + 1, 1)
+        # pieces no longer than one cell
+        sl = np.linalg.norm(B - A, axis=1)
+        ns = np.maximum(np.ceil(sl / c).astype(np.int64), 1)
+        seg = np.repeat(np.arange(len(A)), ns)
+        k = np.arange(len(seg)) - np.repeat(np.cumsum(ns) - ns, ns)
+        t0 = k / ns[seg]
+        t1 = (k + 1) / ns[seg]
+        d_ab = B - A
+        pa = A[seg] + d_ab[seg] * t0[:, None]
+        pb = A[seg] + d_ab[seg] * t1[:, None]
+        # grid cells each piece can reach
+        c_lo = np.clip(np.floor((np.minimum(pa, pb) - r - plo) / c).astype(np.int64), 0, dim - 1)
+        c_hi = np.clip(np.floor((np.maximum(pa, pb) + r - plo) / c).astype(np.int64), 0, dim - 1)
+        span = c_hi - c_lo + 1
+        ncell = span.prod(1)
+        owner = np.repeat(np.arange(len(seg)), ncell)
+        r_ = np.arange(len(owner)) - np.repeat(np.cumsum(ncell) - ncell, ncell)
+        cell = np.zeros(len(owner), np.int64)
+        mul = 1
+        stride = np.ones(D, np.int64)
+        for a in range(D):
+            stride[a] = mul
+            mul *= int(dim[a])
+        rem = r_
+        for a in range(D):
+            sa = span[owner, a]
+            cell += (c_lo[owner, a] + rem % sa) * stride[a]
+            rem = rem // sa
+        del rem, r_
+        # texels: only those in a reached cell, bucketed by cell
+        pc = np.zeros(len(P), np.int64)
+        for a in range(D):
+            pc += np.clip(((P[:, a] - plo[a]) / c).astype(np.int64), 0, dim[a] - 1) * stride[a]
+        if int(dim.prod()) <= 16_000_000:
+            mark = np.zeros(int(dim.prod()), bool)
+            mark[cell] = True
+            sel = np.nonzero(mark[pc])[0]
+            del mark
+        else:
+            sel = np.nonzero(np.isin(pc, np.unique(cell)))[0]
+        if not len(sel):
+            return empty
+        order = sel[np.argsort(pc[sel], kind="stable")]
+        keys = pc[order]
+        st = np.searchsorted(keys, cell, "left")
+        cnt = np.searchsorted(keys, cell, "right") - st
+        has = cnt > 0
+        owner, st, cnt = owner[has], st[has], cnt[has]
+        # pairs (piece, texel), in batches
+        cum = np.cumsum(cnt)
         parts = []
-        for g0 in range(0, len(self.A), group):
-            a = self.A[g0:g0 + group]
-            b = self.B[g0:g0 + group]
-            lo = np.minimum(a.min(0), b.min(0)) - r
-            hi = np.maximum(a.max(0), b.max(0)) + r
-            cand = cand_fn(lo, hi)
-            if not len(cand):
-                continue
-            p = pts[cand].astype(np.float64)[:, None, :]
-            ab = (b - a)[None]
-            ap = p - a[None]
-            den = (ab * ab).sum(-1)
+        b0 = 0
+        while b0 < len(cnt):
+            base = cum[b0 - 1] if b0 else 0
+            b1 = int(np.searchsorted(cum, base + max_pairs, "right"))
+            b1 = max(b1, b0 + 1)
+            cn = cnt[b0:b1]
+            pi = np.repeat(owner[b0:b1], cn)
+            ti = order[np.repeat(st[b0:b1] - (np.cumsum(cn) - cn), cn) + np.arange(int(cn.sum()))]
+            a_ = pa[pi]
+            ab = pb[pi] - a_
+            ap = P[ti] - a_
+            den = (ab * ab).sum(1)
             den[den == 0] = 1e-20
-            t = np.clip((ap * ab).sum(-1) / den, 0, 1)
-            dd = ((ap - t[..., None] * ab) ** 2).sum(-1)
-            j = dd.argmin(1)
-            rows = np.arange(len(cand))
-            d = np.sqrt(dd[rows, j])
-            m = d < r
-            if not m.any():
-                continue
-            seg = g0 + j[m]
-            sl = np.sqrt(den[0, j[m]])
-            sval = self.S0[seg] + t[rows[m], j[m]] * sl
-            # exact path ends, so the cap logic can recognise them
-            sval = np.where(t[rows[m], j[m]] >= 1.0, self.S0[seg] + sl, sval)
-            parts.append((cand[m], d[m], sval, self.SP[seg]))
+            t = np.clip((ap * ab).sum(1) / den, 0, 1)
+            dd = ((ap - t[:, None] * ab) ** 2).sum(1)
+            m = dd < r * r
+            if m.any():
+                parts.append((ti[m], np.sqrt(dd[m]), pi[m], t[m]))
+            b0 = b1
         if not parts:
-            e = np.zeros(0)
-            return e.astype(np.int64), e, e, e.astype(np.int64)
-        idx = np.concatenate([q[0] for q in parts])
+            return empty
+        ti = np.concatenate([q[0] for q in parts])
         d = np.concatenate([q[1] for q in parts])
-        sv = np.concatenate([q[2] for q in parts])
-        sp = np.concatenate([q[3] for q in parts])
-        order = np.lexsort((d, idx))
-        idx, d, sv, sp = idx[order], d[order], sv[order], sp[order]
-        first = np.ones(len(idx), bool)
-        first[1:] = idx[1:] != idx[:-1]
-        return idx[first], d[first], sv[first], sp[first]
+        pi = np.concatenate([q[2] for q in parts])
+        t = np.concatenate([q[3] for q in parts])
+        o = np.lexsort((d, ti))
+        ti, d, pi, t = ti[o], d[o], pi[o], t[o]
+        first = np.ones(len(ti), bool)
+        first[1:] = ti[1:] != ti[:-1]
+        ti, d, pi, t = ti[first], d[first], pi[first], t[first]
+        sg = seg[pi]
+        u = t0[pi] + t * (t1[pi] - t0[pi])
+        sv = self.S0[sg] + u * sl[sg]
+        # exact path ends, so the cap logic can recognise them
+        sv = np.where((t >= 1.0) & (t1[pi] >= 1.0), self.S0[sg] + sl[sg], sv)
+        return cand[ti], d, sv, self.SP[sg]
 
 
 def _ease(t, e):
@@ -770,25 +839,160 @@ def _box_blur_axis(img, r, axis):
     """Box blur of radius r (window 2r+1) along an axis, zero padded."""
     if r <= 0:
         return img
-    pad = [(0, 0)] * img.ndim
-    pad[axis] = (r + 1, r)
-    c = np.cumsum(np.pad(img, pad), axis=axis, dtype=np.float32)
     n = img.shape[axis]
-    hi = np.take(c, np.arange(2 * r + 1, 2 * r + 1 + n), axis=axis)
-    lo = np.take(c, np.arange(0, n), axis=axis)
-    return (hi - lo) / np.float32(2 * r + 1)
+    shp = list(img.shape)
+    shp[axis] = n + 1
+    c = np.empty(shp, np.float32)
+    head = [slice(None)] * img.ndim
+    head[axis] = slice(0, 1)
+    c[tuple(head)] = 0
+    head[axis] = slice(1, None)
+    np.cumsum(img, axis=axis, dtype=np.float32, out=c[tuple(head)])
+    i = np.arange(n)
+    out = np.take(c, np.minimum(i + r + 1, n), axis=axis)
+    out -= np.take(c, np.maximum(i - r, 0), axis=axis)
+    out *= np.float32(1.0 / (2 * r + 1))
+    return out
 
 
-def gaussian_blur(img, sigma):
+def gaussian_blur(img, sigma, axes=(0, 1)):
     """Fast Gaussian approximation: 3 box blurs per axis (cost independent of radius)."""
     if sigma < 0.3:
         return img
     w = np.sqrt(12.0 * sigma * sigma / 3.0 + 1.0)
     r = max(int(round((w - 1) / 2)), 1)
-    for axis in (0, 1):
+    for axis in axes:
         for _ in range(3):
             img = _box_blur_axis(img, r, axis)
     return img
+
+
+def _box_radius(sigma):
+    w = np.sqrt(12.0 * sigma * sigma / 3.0 + 1.0)
+    return max(int(round((w - 1) / 2)), 1)
+
+
+def _blur_downsampled(img, radii, k, TS):
+    """Blur img at 1/k size (block average, blur, bilinear back up). Only the tiles the
+    blurred image reaches are scaled back up."""
+    h, w, C = img.shape
+    hs, ws = -(-h // k), -(-w // k)
+    small = np.zeros((hs, ws, C), np.float32)
+    for i in range(k):
+        for j in range(k):
+            part = img[i::k, j::k]
+            small[:part.shape[0], :part.shape[1]] += part
+    small *= np.float32(1.0 / (k * k))
+    for axis in (0, 1):
+        for r_small in radii:
+            small = _box_blur_axis(small, r_small, axis)
+    nty, ntx = -(-h // TS), -(-w // TS)
+    ts = TS // k
+    occ = np.zeros((nty * ts, ntx * ts), bool)
+    occ[:hs, :ws] = small[..., -1] > 1e-6
+    occ = occ.reshape(nty, ts, ntx, ts).any(axis=(1, 3))
+    # a tile's pixels also read one small pixel past its border
+    g = occ.copy()
+    g[1:] |= occ[:-1]; g[:-1] |= occ[1:]; g[:, 1:] |= occ[:, :-1]; g[:, :-1] |= occ[:, 1:]
+    g[1:, 1:] |= occ[:-1, :-1]; g[:-1, :-1] |= occ[1:, 1:]; g[1:, :-1] |= occ[:-1, 1:]; g[:-1, 1:] |= occ[1:, :-1]
+    ty, tx = np.nonzero(g)
+    out_p = np.zeros((nty * TS, ntx * TS, C), np.float32)
+    out_v = out_p.reshape(nty, TS, ntx, TS, C)
+    y = (np.arange(TS) + 0.5) / k - 0.5
+    y0 = np.floor(y).astype(np.int64)
+    f = (y - y0).astype(np.float32)
+    i0 = y0 + 1  # index in a window that starts one small pixel before the tile
+    i1 = i0 + 1
+    win = np.arange(ts + 2) - 1
+    fx = f[None, None, :, None]
+    fy = f[None, :, None, None]
+    for b0 in range(0, len(ty), 256):
+        bty, btx = ty[b0:b0 + 256], tx[b0:b0 + 256]
+        R = np.clip(bty[:, None] * ts + win[None, :], 0, hs - 1)
+        Cc = np.clip(btx[:, None] * ts + win[None, :], 0, ws - 1)
+        Wn = small[R[:, :, None], Cc[:, None, :]]
+        Wx = Wn[:, :, i0] * (1 - fx) + Wn[:, :, i1] * fx
+        out_v[bty, :, btx, :] = Wx[:, i0] * (1 - fy) + Wx[:, i1] * fy
+    return out_p[:h, :w]
+
+
+def gaussian_blur_fast(img, sigma, min_sigma=3.0, tile=64):
+    """gaussian_blur(img, sigma) for a sparse image (h, w, C), last channel = coverage.
+
+    Like the bake-then-filter tools (Substance), only the parts of the texture that hold
+    something are filtered:
+    - the image is cut into tiles and only tiles near painted texels are blurred (each
+      with an apron as wide as the blur reaches, so the result is the same);
+    - a wide blur runs on a k-times smaller copy of those tiles (k chosen so the small blur
+      stays >= min_sigma texels) and is scaled back up bilinearly."""
+    if sigma < 0.3:
+        return img
+    h, w = img.shape[:2]
+    C = img.shape[2]
+    k = max(int(sigma // min_sigma), 1)
+    if k >= 2:
+        # pick the scale k and three small box radii whose blur matches the full-size one
+        # (a box of radius r adds r(r+1)/3 texels^2 of variance; mixing radii fine-tunes it)
+        r_o = _box_radius(sigma)
+        target = r_o * (r_o + 1)  # 3 passes of r_o
+        best = None
+        for kk in range(k, 1, -1):
+            base = (2 * kk * kk - 1) / 12.0  # block average + bilinear reconstruction
+            need = max(target - base, 0) / (kk * kk) * 3  # sum of r_i (r_i + 1)
+            rr = int(np.sqrt(need / 3))
+            for r1 in range(max(rr - 1, 1), rr + 2):
+                for r2 in range(r1, rr + 2):
+                    for r3 in range(r2, rr + 3):
+                        eff = kk * kk * (r1 * (r1 + 1) + r2 * (r2 + 1) + r3 * (r3 + 1)) / 3 + base
+                        err = abs(np.sqrt(eff / target) - 1)
+                        if r1 >= 2 and err < 0.03 and (best is None or err < best[2]):
+                            best = (kk, (r1, r2, r3), err)
+            if best is not None:
+                break
+        if best is not None:
+            kk, radii, _e = best
+            return _blur_downsampled(img, radii, kk, max(tile // kk, 1) * kk)
+        k = 1
+    s_small = sigma
+    r = _box_radius(s_small)
+    reach = 3 * r + 2
+    TS = tile
+    Ap = reach
+    nty, ntx = -(-h // TS), -(-w // TS)
+    occ_px = np.zeros((nty * TS, ntx * TS), bool)
+    occ_px[:h, :w] = img[..., -1] != 0
+    occ = occ_px.reshape(nty, TS, ntx, TS).any(axis=(1, 3))
+    del occ_px
+    if not occ.any():
+        return np.zeros_like(img)
+    nd = int(np.ceil(reach / TS))
+    dil = occ.copy()
+    for _ in range(nd):
+        g = dil.copy()
+        g[1:] |= dil[:-1]; g[:-1] |= dil[1:]
+        g[:, 1:] |= dil[:, :-1]; g[:, :-1] |= dil[:, 1:]
+        g[1:, 1:] |= dil[:-1, :-1]; g[:-1, :-1] |= dil[1:, 1:]
+        g[1:, :-1] |= dil[:-1, 1:]; g[:-1, 1:] |= dil[1:, :-1]
+        dil = g
+    ty, tx = np.nonzero(dil)
+    if len(ty) * (TS + 2 * Ap) ** 2 >= 0.8 * h * w:
+        return gaussian_blur(img, sigma)  # dense: a plain blur is cheaper
+    out_p = np.zeros((nty * TS, ntx * TS, C), np.float32)
+    out_v = out_p.reshape(nty, TS, ntx, TS, C)
+    Wn = TS + 2 * Ap
+    off = np.arange(Wn)
+    batch = 256
+    for b0 in range(0, len(ty), batch):
+        bty, btx = ty[b0:b0 + batch], tx[b0:b0 + batch]
+        rows = bty[:, None] * TS - Ap + off[None, :]
+        cols = btx[:, None] * TS - Ap + off[None, :]
+        rv = (rows >= 0) & (rows < h)
+        cv = (cols >= 0) & (cols < w)
+        win = img[np.clip(rows, 0, h - 1)[:, :, None], np.clip(cols, 0, w - 1)[:, None, :]]
+        win *= (rv[:, :, None] & cv[:, None, :])[..., None]
+        res = gaussian_blur(win, s_small, axes=(1, 2))[:, Ap:Ap + TS, Ap:Ap + TS]
+        out_v[bty, :, btx, :] = res
+    return out_p[:h, :w]
 
 
 def apply_blur(pmap, ids, rgba, radius):
@@ -805,7 +1009,7 @@ def apply_blur(pmap, ids, rgba, radius):
     y0, y1 = max(int(ys.min()) - m, 0), min(int(ys.max()) + m + 1, H)
     img = np.zeros((y1 - y0, x1 - x0, 4), np.float32)
     img[ys - y0, xs - x0] = rgba
-    img = gaussian_blur(img, sigma)
+    img = gaussian_blur_fast(img, sigma)
     lut = _flat_lookup(pmap).reshape(H, W)[y0:y1, x0:x1]
     keep = (lut >= 0) & (img[..., 3] > 1e-4)
     return lut[keep].astype(np.int64), img[keep]
@@ -893,35 +1097,30 @@ def _shifted(a, dy, dx, fill):
 
 
 def _seed_distance(seeds, reach):
-    """Euclidean distance (texels) to the nearest seed pixel, by jump flooding.
-    Pixels farther than about `reach` may come back as a large value."""
+    """Euclidean distance (texels) to the nearest seed pixel. Exact up to `reach`;
+    pixels farther than that come back as a value > reach (or inf).
+
+    Two passes: the distance along each row (a running max/min of seed columns), then
+    for every pixel the best row within +-reach (a few vectorized minimums)."""
     h, w = seeds.shape
-    Y, X = np.mgrid[0:h, 0:w].astype(np.float32)
-    far = np.float32(1e7)
-    sx = np.where(seeds, X, far)
-    sy = np.where(seeds, Y, far)
-    best = np.where(seeds, 0.0, np.inf).astype(np.float32)
-    step = 1 << max(int(np.ceil(np.log2(max(reach, 1.0)))), 0)
-    steps = []
-    while step >= 1:
-        steps.append(step)
-        step //= 2
-    steps.append(1)  # one more pass at 1 cleans up JFA errors
-    for st in steps:
-        nx, ny, nb = sx.copy(), sy.copy(), best.copy()
-        for dy in (-st, 0, st):
-            for dx in (-st, 0, st):
-                if dy == 0 and dx == 0:
-                    continue
-                cx = _shifted(sx, dy, dx, far)
-                cy = _shifted(sy, dy, dx, far)
-                dd = np.sqrt((X - cx) ** 2 + (Y - cy) ** 2)
-                better = dd < nb
-                nx = np.where(better, cx, nx)
-                ny = np.where(better, cy, ny)
-                nb = np.where(better, dd, nb)
-        sx, sy, best = nx, ny, nb
-    return best
+    R = int(np.ceil(reach)) + 1
+    X = np.arange(w, dtype=np.float32)
+    inf = np.float32(np.inf)
+    left = np.where(seeds, X, -inf)
+    np.maximum.accumulate(left, axis=1, out=left)
+    right = np.where(seeds, X, inf)[:, ::-1]
+    np.minimum.accumulate(right, axis=1, out=right)
+    right = right[:, ::-1]
+    g = np.minimum(X - left, right - X)  # distance along the row
+    del left, right
+    g2 = g * g
+    g2[g > R] = inf
+    best = g2.copy()
+    for dy in range(1, min(R, h - 1) + 1):
+        dd = np.float32(dy * dy)
+        np.minimum(best[dy:], g2[:-dy] + dd, out=best[dy:])
+        np.minimum(best[:-dy], g2[dy:] + dd, out=best[:-dy])
+    return np.sqrt(best)
 
 
 def apply_rough_edges(pmap, ids, rgba, mod):
@@ -958,10 +1157,15 @@ def apply_rough_edges(pmap, ids, rgba, mod):
     # edge pixels: a texel next to an on-mesh texel on the other side of the outline
     # (UV island borders are not edges, so seams do not get chewed)
     edge = np.zeros_like(inn)
-    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        n_in = _shifted(inn, dy, dx, False)
-        n_on = _shifted(on, dy, dx, False)
-        edge |= on & n_on & (n_in != inn)
+    diff = on.copy()
+    # vertical neighbours
+    dv = on[1:] & on[:-1] & (inn[1:] != inn[:-1])
+    edge[1:] |= dv
+    edge[:-1] |= dv
+    dh = on[:, 1:] & on[:, :-1] & (inn[:, 1:] != inn[:, :-1])
+    edge[:, 1:] |= dh
+    edge[:, :-1] |= dh
+    del diff, dv, dh
     if not edge.any():
         return ids, rgba
     dist = _seed_distance(edge, R)
@@ -998,7 +1202,8 @@ def apply_rough_edges(pmap, ids, rgba, mod):
     src = img[band]
     has = src[:, 3] > 1e-4
     if (~has).any():
-        sp = gaussian_blur(img.copy(), max(R / 3.0, 1.0))[band]
+        # only spreads colors outward: a coarse blur is plenty
+        sp = gaussian_blur_fast(img, max(R / 3.0, 1.0), min_sigma=1.5)[band]
         rgb_out = sp[:, :3] / np.maximum(sp[:, 3:4], 1e-9)
         # far from any color the blur fades: fall back to the layer's mean color
         mean = (rgba[:, :3].sum(0) / max(float(a_src.sum()), 1e-9)).astype(np.float32)
@@ -1083,11 +1288,37 @@ def merge_group(pmap, frag_lists, opacity=1.0):
     return ids, rgba
 
 
-def composite(pmap, frag_lists):
-    """Alpha-over fragments bottom -> top. Returns (N,4) straight-alpha RGBA."""
+def composite(pmap, frag_lists, cache=None):
+    """Alpha-over fragments bottom -> top. Returns (N,4) straight-alpha RGBA.
+
+    cache (a dict kept by the caller): remembers the stack below the layer that changed
+    last time, so editing one layer only re-composites that layer and the ones above."""
     N = pmap.n_primary
-    out = np.zeros((N, 4), np.float32)  # premultiplied, one row per texel
-    for frags in frag_lists:
+    out = None
+    start = 0
+    p = 0
+    if cache is not None:
+        prev = cache.get("cl_items")
+        if prev is not None and cache.get("cl_pm") is pmap:
+            m = min(len(prev), len(frag_lists))
+            while p < m and prev[p] is frag_lists[p]:
+                p += 1
+            s0 = cache.get("cl_s", 0)
+            if 0 < s0 <= p and cache.get("cl_snap") is not None:
+                out = cache["cl_snap"].copy()
+                start = s0
+        else:
+            cache.pop("cl_snap", None)
+            cache["cl_s"] = 0
+        cache["cl_items"] = list(frag_lists)  # keeps the objects alive: identity stays valid
+        cache["cl_pm"] = pmap
+    if out is None:
+        out = np.zeros((N, 4), np.float32)  # premultiplied, one row per texel
+    for li in range(start, len(frag_lists)):
+        frags = frag_lists[li]
+        if cache is not None and li == p and li > 0 and cache.get("cl_s") != li:
+            cache["cl_snap"] = out.copy()
+            cache["cl_s"] = li
         for frag in frags:
             sel, rgb, alpha = frag
             if pmap.shared and not isinstance(frag, TexelFragment):
