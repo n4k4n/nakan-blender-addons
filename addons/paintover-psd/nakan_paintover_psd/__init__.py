@@ -2,7 +2,7 @@
 bl_info = {
     "name": "Nakan Paintover PSD",
     "author": "Nakan",
-    "version": (1, 1, 0),
+    "version": (1, 1, 1),
     "blender": (4, 2, 0),
     "location": "Properties > Output > Paintover PSD  |  Render > Render Paintover PSD",
     "description": "Render straight to a layered PSD with the render, flat colors, shadows and "
