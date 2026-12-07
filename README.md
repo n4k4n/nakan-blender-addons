@@ -11,6 +11,7 @@ Each add-on lives in its own folder under [`addons/`](addons), with a step-by-st
 | [Vector Texturing](addons/vector-texturing) | Illustrate with vectors directly on the mesh, projected into the texture, with blur and roughen edges on top | 4.2+ |
 | [Curve Sync](addons/curve-sync) | See the final NLA curve in the Graph Editor, and a scene's curves right on its strip in the Video Sequencer, to sync timing | 4.4+ |
 | [Motion Path](addons/motion-path) | A motion path you can grab: the movement becomes a Bezier curve, and editing it changes the animation; the timing is one Progress curve in the Graph Editor. Works with parents | 4.4+ |
+| [Motion Tools](addons/motion-tools) | After Effects' speed graph in the Dope Sheet and Graph Editor, plus Easy Ease (F9), Cascade offset, Clone, Time-Reverse, Ease Copy and Time Offset | 4.4+ |
 | [MoGraph Live](addons/mograph-live) | Cinema 4D's MoGraph in Blender: Voronoi fracture, effectors with falloff fields and Push Apart, live while you tweak, baked into the .blend | 5.2+ |
 | [Paintover PSD](addons/paintover-psd) | Render straight to a layered PSD with the render, flat colors, shadows and a mask per object and material, ready to paint over | 4.2+ |
 | [Text Animator Tools](addons/text-animator-tools) | After Effects' text animators, plus animated materials, extrude and bevel per character, and floating letters | 5.0+ |
@@ -26,7 +27,7 @@ Each add-on lives in its own folder under [`addons/`](addons), with a step-by-st
 Download the add-on's file from [Releases](../../releases) (or from its folder here), then in Blender go to **Edit > Preferences > Add-ons > Install from Disk**, pick the file and enable it.
 
 - Single `.py` add-ons can be installed as they are.
-- Folder add-ons (Vector Texturing, Vector Draw, Paintover PSD, Curve Sync, Motion Path, Session Recorder) install from the `.zip` in Releases.
+- Folder add-ons (Vector Texturing, Vector Draw, Paintover PSD, Curve Sync, Motion Path, Motion Tools, Session Recorder) install from the `.zip` in Releases.
 - MoGraph Live and Texturing Tools have one `.zip` per system (macOS Apple Silicon, Windows, Linux), because they ship a compiled engine. Install them with **Edit > Preferences > Get Extensions > Install from Disk**.
 
 ## Feedback
