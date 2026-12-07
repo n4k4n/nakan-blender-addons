@@ -24,6 +24,14 @@ def _add_id(out, seen, idb, owner=None, bone_filter=None):
     out.append((idb, owner or idb, bone_filter))
 
 
+def bone_selected(pb):
+    """Blender 5 keeps the selection on the pose bone; older versions on the bone."""
+    sel = getattr(pb, "select", None)
+    if sel is None:
+        sel = getattr(pb.bone, "select", False)
+    return bool(sel)
+
+
 def scope_ids(context, everything=False):
     """[(ID with the animation, owner shown to the user, set of visible bones or None)]
     following the editor filters (Only Show Selected, Show Hidden)."""
@@ -45,23 +53,32 @@ def scope_ids(context, everything=False):
         if mode == "ACTION":
             bones = None
             if only_sel and ob.type == "ARMATURE" and ob.pose:
-                bones = {pb.name for pb in ob.pose.bones if pb.bone.select}
+                bones = {pb.name for pb in ob.pose.bones if bone_selected(pb)}
             _add_id(out, seen, ob, ob, bones)
         else:
             sk = getattr(ob.data, "shape_keys", None)
             _add_id(out, seen, sk, ob)
         return out
+    # like the Dope Sheet (anim_filter.cc): an object in Pose Mode counts even when not
+    # selected; with sorting off, the mode of the active object decides for all of them
+    act_ob = vl.objects.active
+    sorted_ = ds is None or (ds.use_datablock_sort and len(vl.objects) > 1)
     for ob in scene.objects:
         try:
-            if only_sel and not ob.select_get(view_layer=vl):
-                continue
+            if only_sel:
+                mode = ob.mode if sorted_ else (act_ob.mode if act_ob is not None else "OBJECT")
+                if mode == "POSE":
+                    if ob.mode != "POSE":
+                        continue
+                elif not ob.select_get(view_layer=vl):
+                    continue
             if not show_hidden and not ob.visible_get(view_layer=vl):
                 continue
         except RuntimeError:
             continue
         bones = None
         if only_sel and ob.type == "ARMATURE" and ob.pose and not everything:
-            bones = {pb.name for pb in ob.pose.bones if pb.bone.select}
+            bones = {pb.name for pb in ob.pose.bones if bone_selected(pb)}
         _add_id(out, seen, ob, ob, bones)
         data = ob.data
         if data is not None:

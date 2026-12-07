@@ -20,12 +20,7 @@ def _snap(kp):
             "ty": kp.type, "ea": kp.easing, "back": kp.back, "amp": kp.amplitude, "per": kp.period}
 
 
-def _put(fc, d, select=True):
-    kps = fc.keyframe_points
-    try:
-        kp = kps.insert(d["co"][0], d["co"][1], options={"FAST"}, keyframe_type=d["ty"])
-    except TypeError:
-        kp = kps.insert(d["co"][0], d["co"][1], options={"FAST"})
+def _apply(kp, d, select=True):
     kp.co = d["co"]
     kp.interpolation = d["ip"]
     kp.easing = d["ea"]
@@ -38,7 +33,24 @@ def _put(fc, d, select=True):
     kp.handle_right_type = d["hrt"]
     kp.select_control_point = select
     kp.select_left_handle = kp.select_right_handle = False
-    return kp
+
+
+def _put_all(fc, datas, select=True):
+    """Insert every key first, then set handles and easing: inserting a key makes
+    Blender adjust the handles of its neighbors, which would bend keys already pasted."""
+    kps = fc.keyframe_points
+    for d in datas:
+        try:
+            kps.insert(d["co"][0], d["co"][1], options={"FAST"}, keyframe_type=d["ty"])
+        except TypeError:
+            kps.insert(d["co"][0], d["co"][1], options={"FAST"})
+    fc.update()
+    xs = [kp.co[0] for kp in kps]
+    for d in datas:
+        x = d["co"][0]
+        best = min(range(len(xs)), key=lambda i: abs(xs[i] - x))
+        _apply(kps[best], d, select)
+    return len(datas)
 
 
 def _move(kp, dx=0.0, dy=0.0):
@@ -221,9 +233,7 @@ class NMT_OT_clone(_KeyOp, bpy.types.Operator):
                     e["hr"] = (d["hr"][0] + d0, d["hr"][1])
                     new.append(e)
             _deselect(ch.fc)
-            for e in new:
-                _put(ch.fc, e)
-                n += 1
+            n += _put_all(ch.fc, new)
             ch.fc.update()
         return _done(self, n, "keys mirrored at the playhead" if self.mirror else "keys cloned at the playhead")
 
@@ -244,9 +254,7 @@ class NMT_OT_reverse(_KeyOp, bpy.types.Operator):
             datas = [_snap(kps[int(i)]) for i in ch.sel]
             for i in sorted((int(i) for i in ch.sel), reverse=True):
                 kps.remove(kps[i], fast=True)
-            for e in _mirror_data(datas, s0 + s1):
-                _put(ch.fc, e)
-                n += 1
+            n += _put_all(ch.fc, _mirror_data(datas, s0 + s1))
             ch.fc.update()
         return _done(self, n, "keys time-reversed")
 
@@ -655,7 +663,7 @@ def _track(scene, depsgraph=None):
         cur = [o.name for o in vl.objects.selected]
         ob = vl.objects.active
         if ob is not None and ob.type == "ARMATURE" and ob.mode == "POSE":
-            cur += ["%s:%s" % (ob.name, pb.name) for pb in ob.pose.bones if pb.bone.select]
+            cur += ["%s:%s" % (ob.name, pb.name) for pb in ob.pose.bones if core.bone_selected(pb)]
     except Exception:
         return
     cs = set(cur)

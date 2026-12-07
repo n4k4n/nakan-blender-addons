@@ -7,7 +7,7 @@ import time
 import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty)
 
-from . import core, graph, tools
+from . import core, graph, rowfx, tools
 
 CATEGORY = "Nakan Motion"
 
@@ -267,6 +267,33 @@ class _TimePanel(_Base):
             layout.label(text="Selection: %g frames · %d keys · %d items" % (round(frames, 2), keys, items), icon="TIME")
 
 
+class NMT_PT_rows_dope(bpy.types.Panel):
+    bl_space_type = "DOPESHEET_EDITOR"
+    bl_region_type = "UI"
+    bl_category = CATEGORY
+    bl_label = "Rows"
+    bl_idname = "NMT_PT_rows_dope"
+    bl_order = 4
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        prefs = context.preferences.addons[__package__].preferences
+        layout = self.layout
+        row = layout.row(align=True)
+        row.prop(prefs, "clean_rows", toggle=True, icon="ALIGN_JUSTIFY")
+        sub = row.row(align=True)
+        sub.active = prefs.clean_rows
+        sub.prop(prefs, "keep_summary", text="", icon="PRESET")
+        row = layout.row(align=True)
+        row.prop(prefs, "object_gaps", toggle=True, icon="ALIGN_TOP")
+        sub = row.row(align=True)
+        sub.active = prefs.object_gaps
+        sub.prop(prefs, "gap_darkness", text="")
+        why = rowfx.status(context.area)
+        if why and (prefs.clean_rows or prefs.object_gaps) and context.space_data.mode in rowfx.SPACES:
+            layout.label(text="Off here: " + why, icon="INFO")
+
+
 def _make(base, space, suffix):
     name = "NMT_PT_%s_%s" % (base.__name__.strip("_").lower(), suffix)
     return type(name, (base, bpy.types.Panel), {"bl_space_type": space, "bl_idname": name})
@@ -276,6 +303,7 @@ PANELS = []
 for _space, _sfx in (("DOPESHEET_EDITOR", "dope"), ("GRAPH_EDITOR", "graph")):
     for _b in (_MotionPanel, _KeysPanel, _EasePanel, _TimePanel):
         PANELS.append(_make(_b, _space, _sfx))
+PANELS.append(NMT_PT_rows_dope)
 
 
 # ---------------------------------------------------------------- preferences / keys
@@ -285,8 +313,29 @@ class NakanMotionPrefs(bpy.types.AddonPreferences):
                           description="Easy Ease, Ease In and Ease Out on F9 in the Dope Sheet and Graph Editor",
                           update=lambda self, ctx: (_keys_off(), _keys_on()))
 
+    clean_rows: BoolProperty(name="Clean Rows", default=True,
+                             description="In the Dope Sheet, an open row (object, action, group...) hides its keys and "
+                                         "can't be clicked: each key shows only once, on the deepest open row",
+                             update=lambda self, ctx: rowfx.tag_redraw())
+    keep_summary: BoolProperty(name="Keep Summary", default=True,
+                               description="The Summary row keeps its keys even when open, to move everything at once",
+                               update=lambda self, ctx: rowfx.tag_redraw())
+    object_gaps: BoolProperty(name="Object Gaps", default=True,
+                              description="A dark divider above each object in the Dope Sheet, to tell the objects apart "
+                                          "when they are open",
+                              update=lambda self, ctx: rowfx.tag_redraw())
+    gap_darkness: IntProperty(name="Darkness", default=45, min=5, max=120, subtype="FACTOR",
+                              description="How dark the divider between objects is",
+                              update=lambda self, ctx: rowfx.tag_redraw())
+
     def draw(self, context):
         self.layout.prop(self, "ae_keys")
+        col = self.layout.column(heading="Dope Sheet")
+        col.prop(self, "clean_rows")
+        sub = col.row()
+        sub.active = self.clean_rows
+        sub.prop(self, "keep_summary")
+        col.prop(self, "object_gaps")
 
 
 _kmis = []
@@ -332,6 +381,7 @@ def register():
     bpy.types.Scene.nakan_motion = PointerProperty(type=NakanMotionSettings)
     tools.register()
     graph.register()
+    rowfx.register()
     _keys_on()
     if _redraw_on_change not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_redraw_on_change)
@@ -341,6 +391,7 @@ def unregister():
     if _redraw_on_change in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_redraw_on_change)
     _keys_off()
+    rowfx.unregister()
     graph.unregister()
     tools.unregister()
     del bpy.types.Scene.nakan_motion
