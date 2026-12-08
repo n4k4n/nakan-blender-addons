@@ -3,7 +3,7 @@ import bpy
 from . import runtime
 from .ops import active_output, _source_hidden
 
-CATEGORY = "MoGraph"
+CATEGORY = "Nakan MoGraph"
 
 
 # ------------------------------------------------------------------ partes reutilizadas

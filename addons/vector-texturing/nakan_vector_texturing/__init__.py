@@ -5,7 +5,7 @@ rasterized into a mesh's UV image texture, live."""
 bl_info = {
     "name": "Nakan Vector Texturing",
     "author": "Nakan + Claude",
-    "version": (1, 1, 2),
+    "version": (1, 1, 3),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Nakan Vector Texturing",
     "description": "Illustrator-style vector layers (curves and text) projected on a mesh and rasterized "
@@ -1571,7 +1571,7 @@ class VL_PT_main(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Nakan Vector Texturing"
-    bl_label = "Nakan Vector Layers"
+    bl_label = "Vector Layers"
     bl_order = 10  # below the painting panel
 
     def draw_header(self, context):

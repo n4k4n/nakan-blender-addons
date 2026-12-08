@@ -576,7 +576,7 @@ class NKDRAW_PT_shape_data(bpy.types.Panel):
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
     bl_context = "data"
-    bl_label = "Nakan Primitive"
+    bl_label = "Primitive"
     bl_order = 0
 
     @classmethod

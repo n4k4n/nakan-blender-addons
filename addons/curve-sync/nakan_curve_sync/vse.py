@@ -568,7 +568,7 @@ def _active_strip(context):
 
 
 class NKCS_PT_vse(bpy.types.Panel):
-    bl_label = "Nakan Sync Curves"
+    bl_label = "Sync Curves"
     bl_space_type = "SEQUENCE_EDITOR"
     bl_region_type = "UI"
     bl_category = "Nakan Curve Sync"

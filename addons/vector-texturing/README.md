@@ -20,7 +20,7 @@ It's like illustrating in Adobe Illustrator directly on the mesh, already seeing
 ## How to use
 
 1. Select a mesh with a UV map and open **Sidebar (N) > Nakan Vector Texturing**.
-2. In *Nakan Vector Layers*, click **+** (New Vector Set). It creates a collection for this mesh's layers.
+2. In *Vector Layers*, click **+** (New Vector Set). It creates a collection for this mesh's layers.
 3. Click **New Image** and pick a size. It's a transparent image only for the vector shapes.
 4. Use that image in the mesh's material: an Image Texture node with it, mixed over your base color using its alpha, or a separate Ucupaint layer. The add-on draws into the image; you decide how the material uses it.
 5. Click **Draw Curve** and draw over the mesh, or **Add Text** and type. You can also move any existing curve or text object into the set's collection. Meshes are ignored: convert them with Object > Convert > Curve first.

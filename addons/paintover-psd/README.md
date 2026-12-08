@@ -23,7 +23,7 @@ Painting over a 3D layout is a great way to make illustrations and static backgr
 ## How to use
 
 1. Set up your scene and camera as usual. Cycles or EEVEE both work.
-2. Go to **Properties > Output > Nakan Paintover PSD**.
+2. Go to **Properties > Output > Paintover PSD**.
 3. Under **Layers**, choose what you want: **Render**, **Flat Colors**, **Object Masks**, **Material Masks** and **Normal Masks**. Keep **Split Instances** on to get a mask per copy.
 4. For **Normal Masks**, pick **Surfaces** or **Direction** and set the **Angle** (higher = fewer masks). Click the eye to see the groups in the viewport (in Material Preview); the colors update as you move the slider. Click it again to turn the preview off.
 5. Turn on **Shadows** if you want a shadow layer, and choose the **Method**:

@@ -29,7 +29,7 @@ I spent years with MoGraph in Cinema 4D: fracture something, stack a few effecto
 ## How to use
 
 1. Download the `.zip` for your system from [Releases](../../releases) (macOS Apple Silicon, Windows or Linux) and install it with **Edit > Preferences > Get Extensions > Install from Disk**.
-2. Open the sidebar in the 3D Viewport (**N**) and go to the **MoGraph** tab.
+2. Open the sidebar in the 3D Viewport (**N**) and go to the **Nakan MoGraph** tab.
 3. Select an object and choose the **Source**: **Fracture** to break it, **Text / Logo**, **Points** to clone on its points, **Active Object** for its Geometry Nodes instances, or **Collection**.
 4. Set the options (for a fracture: Cell Size, Max Pieces, Seed) and click **Generate**. A new `_MoGraph` object is created. The original stays untouched and is hidden (except with Points, where the points can stay visible).
 5. In **Effectors**, click **+** and add what you need, like **Push Apart**, **Random** or **Delay**. Reorder them with the arrows: each one works on the result of the ones above it. Every change shows up right away, and the timeline plays the effectors live.

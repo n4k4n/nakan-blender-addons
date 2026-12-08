@@ -394,7 +394,7 @@ class NKCS_GraphSettings(bpy.types.PropertyGroup):
 
 
 class NKCS_PT_graph_final(bpy.types.Panel):
-    bl_label = "Nakan Final Curve"
+    bl_label = "Final Curve"
     bl_space_type = "GRAPH_EDITOR"
     bl_region_type = "UI"
     bl_category = "Nakan Curve Sync"
@@ -432,7 +432,7 @@ class NKCS_PT_graph_final(bpy.types.Panel):
 
 
 class NKCS_PT_graph_sync(bpy.types.Panel):
-    bl_label = "Nakan Sync Curves"
+    bl_label = "Sync Curves"
     bl_space_type = "GRAPH_EDITOR"
     bl_region_type = "UI"
     bl_category = "Nakan Curve Sync"

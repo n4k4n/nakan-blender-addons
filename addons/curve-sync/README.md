@@ -28,7 +28,7 @@ When I edit in After Effects I'm used to lining things up by looking at the moti
 
 1. Go to the scene with the animation (not the edit scene).
 2. In the Graph Editor (or the Dope Sheet), select the channels you want to see in the edit, like the camera's Z Location or a character's root bone.
-3. Right-click the channels and choose **Toggle Sync Curves**, or click **Mark Selected** in the sidebar, tab **Nakan Curve Sync**. They show up in the **Nakan Sync Curves** list of that scene, and get a **SYNC** tag next to the curve in the Graph Editor.
+3. Right-click the channels and choose **Toggle Sync Curves**, or click **Mark Selected** in the sidebar, tab **Nakan Curve Sync**. They show up in the **Sync Curves** list of that scene, and get a **SYNC** tag next to the curve in the Graph Editor.
 4. Go to your edit scene and select the scene strip (or a meta strip that has it).
 5. In the Sequencer sidebar (**N**), tab **Nakan Curve Sync**, turn on **Show on '...'**. You can also right-click the strips and choose **Toggle Sync Curves**.
 6. The marked curves are drawn over the strip, each one stretched to the strip height, with a dot on each keyframe.
