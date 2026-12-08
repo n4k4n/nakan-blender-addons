@@ -95,6 +95,10 @@ class NakanMotionSettings(bpy.types.PropertyGroup):
 
     time_frames: FloatProperty(name="Frames", default=1.0, min=0.0, soft_max=1000.0, step=100, precision=0,
                                description="Frames to add or remove (accepts expressions like 12*2)")
+    paste_at: EnumProperty(name="Paste At", default="PLAYHEAD", items=[
+        ("PLAYHEAD", "At Playhead", "The first copied key lands on the playhead"),
+        ("SAME", "Same Frames", "Keys go to the same frames they were copied from"),
+    ], description="Where Paste and Paste Flipped put the keys")
     time_scope: EnumProperty(name="Scope", items=[
         ("ALL", "Whole Scene", "Every animated object, material, world..."),
         ("VISIBLE", "Shown Channels", "Only what the editor shows (Only Show Selected, hidden...)")], default="ALL")
@@ -208,6 +212,12 @@ class _KeysPanel(_Base):
         row.operator("nakan_motion.clone", text="Clone", icon="DUPLICATE").mirror = False
         row.operator("nakan_motion.clone", text="Clone Mirror", icon="MOD_MIRROR").mirror = True
         col.operator("nakan_motion.reverse", text="Time-Reverse", icon="ARROW_LEFTRIGHT")
+        col = layout.column(align=True)
+        row = col.row(align=True)
+        row.operator("nakan_motion.copy_keys", text="Copy", icon="COPYDOWN")
+        row.operator("nakan_motion.paste_keys", text="Paste", icon="PASTEDOWN").flipped = False
+        row.operator("nakan_motion.paste_keys", text="Flipped", icon="PASTEFLIPDOWN").flipped = True
+        col.prop(context.scene.nakan_motion, "paste_at", text="")
         layout.label(text="Align")
         row = layout.row(align=True)
         row.operator("nakan_motion.align", text="Start", icon="ALIGN_LEFT").to = "PLAYHEAD"

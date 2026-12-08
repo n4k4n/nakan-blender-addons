@@ -16,6 +16,7 @@ Coming from After Effects, easing in Blender always felt indirect: I had to push
   - **Easy Ease (F9)**, **Ease In (Shift F9)** and **Ease Out (Ctrl Shift F9)**: speed 0 and 33% influence, as in After Effects.
   - **Clone** the selected keys to the playhead, keeping their spacing, and **Clone Mirror** to paste them reversed (there and back).
   - **Time-Reverse** keys in place, with handles and easing mirrored.
+  - **Copy / Paste / Paste Flipped** keys: copy the keys of a `.L` bone, pick the `.R` channels and paste them mirrored (location X and rotation Y/Z inverted, easing kept). With nothing picked, Paste Flipped goes straight to the mirror bone and creates the missing channels. Pastes at the playhead or on the same frames, replacing the keys in that range.
   - **Align** starts or ends to the playhead, or all keys left or right, per object or bone.
   - **Delete Static Keys**: removes only the keys that don't change the curve.
 - **Ease Copy**: copy the easing of a key and paste it on both sides, only In or only Out. Copy Values / Paste Values for the values, keeping the easing of the keys that receive them.
@@ -46,6 +47,7 @@ Coming from After Effects, easing in Blender always felt indirect: I had to push
 
 - Select keys and press **F9** (or the buttons in **Keys**) for Easy Ease. The shortcuts work in the Dope Sheet and the Graph Editor and can be turned off in the add-on preferences.
 - To repeat a movement, select the keys, move the playhead and click **Clone** (or **Clone Mirror** to go back the same way).
+- To mirror a side, select the keys of the `.L` bone and click **Copy** (under Clone). Click the `.R` channels (or the `.R` bone in the viewport) and click **Flipped**. The menu below chooses whether the keys land on the playhead or on the same frames they came from. **Paste** does the same without mirroring.
 - In **Ease Copy**, select a key with the easing you like, click **Copy**, select other keys and click **Paste**.
 - In **Time Offset**, type the frames and use the four buttons to push the keys before or after the playhead. Hold **Shift** for 10 times the value.
 

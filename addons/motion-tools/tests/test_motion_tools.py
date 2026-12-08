@@ -217,47 +217,59 @@ def build_scene():
 
 
 def cleanup(sc, prev):
+    """Remove only what the tests made: the NMT_QA scene, its objects and their data."""
     win, area = ds_area()
     win.scene = prev
-    ids = set()
-    for ob in list(sc.objects):
-        ids.add(ob)
-        if ob.data is not None:
-            ids.add(ob.data)
-    for idb in list(ids):
+    datas, acts = [], set()
+
+    def act_of(idb):
         ad = getattr(idb, "animation_data", None)
-        if ad and ad.action:
-            bpy.data.actions.remove(ad.action)
+        if ad is not None and ad.action is not None:
+            acts.add(ad.action)
+
+    act_of(sc)
+    for ob in list(sc.objects):
+        act_of(ob)
+        if ob.data is not None:
+            datas.append(ob.data)
+            act_of(ob.data)
+            key = getattr(ob.data, "shape_keys", None)
+            if key is not None:
+                act_of(key)
+        for ms in ob.material_slots:
+            if ms.material is not None and ms.material.name.startswith("NMT_"):
+                act_of(ms.material)
+                if ms.material.node_tree is not None:
+                    act_of(ms.material.node_tree)
+    w = sc.world if sc.world is not None and sc.world.name.startswith("NMT_") else None
+    if w is not None:
+        act_of(w)
+    g = bpy.data.node_groups.get("NMT_GN")
+    if g is not None:
+        act_of(g)
     for ob in list(sc.objects):
         bpy.data.objects.remove(ob)
-    for coll in (bpy.data.meshes, bpy.data.cameras, bpy.data.lights, bpy.data.armatures):
-        for d in list(coll):
+    for d in datas:
+        try:
             if d.users == 0:
-                coll.remove(d)
-    for n in ("NMT_Mat",):
-        m = bpy.data.materials.get(n)
-        if m:
-            if m.node_tree and m.node_tree.animation_data and m.node_tree.animation_data.action:
-                bpy.data.actions.remove(m.node_tree.animation_data.action)
-            if m.animation_data and m.animation_data.action:
-                bpy.data.actions.remove(m.animation_data.action)
-            bpy.data.materials.remove(m)
-    g = bpy.data.node_groups.get("NMT_GN")
-    if g:
-        if g.animation_data and g.animation_data.action:
-            bpy.data.actions.remove(g.animation_data.action)
+                getattr(bpy.data, {"MESH": "meshes", "CAMERA": "cameras", "LIGHT": "lights",
+                                   "ARMATURE": "armatures"}.get(d.id_type, "meshes")).remove(d)
+        except (ReferenceError, KeyError, RuntimeError):
+            pass
+    m = bpy.data.materials.get("NMT_Mat")
+    if m is not None:
+        bpy.data.materials.remove(m)
+    if g is not None:
         bpy.data.node_groups.remove(g)
-    w = bpy.data.worlds.get("NMT_World")
-    if sc.animation_data and sc.animation_data.action:
-        bpy.data.actions.remove(sc.animation_data.action)
-    if w:
-        if w.animation_data and w.animation_data.action:
-            bpy.data.actions.remove(w.animation_data.action)
-        bpy.data.worlds.remove(w)
     bpy.data.scenes.remove(sc)
-    for sk in list(bpy.data.shape_keys):
-        if sk.users == 0 and sk.animation_data and sk.animation_data.action:
-            bpy.data.actions.remove(sk.animation_data.action)
+    if w is not None:
+        bpy.data.worlds.remove(w)
+    for a in acts:
+        try:
+            if a.users == 0:
+                bpy.data.actions.remove(a)
+        except ReferenceError:
+            pass
 
 
 # ------------------------------------------------------------------ expand states

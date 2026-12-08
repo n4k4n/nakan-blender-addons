@@ -9,7 +9,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 
 from . import core
 
-_clip = {"ease": None, "values": None}
+_clip = {"ease": None, "values": None, "keys": None}
 _order = []  # selection order of objects / bones ("Object" or "Object:Bone")
 
 
@@ -565,6 +565,231 @@ class NMT_OT_paste_values(_KeyOp, bpy.types.Operator):
         return _done(self, n, "values pasted")
 
 
+# ---------------------------------------------------------------- copy / paste keys
+_BONE_PATH = 'pose.bones["'
+
+
+def _split_bone(path):
+    """('Bone', rest) for a pose bone path, else (None, path)."""
+    if not path.startswith(_BONE_PATH):
+        return None, path
+    end = path.find('"]', len(_BONE_PATH))
+    if end < 0:
+        return None, path
+    return path[len(_BONE_PATH):end].replace('\\"', '"'), path[end + 2:]
+
+
+def _join_bone(bone, rest):
+    return _BONE_PATH + bone.replace('"', '\\"') + '"]' + rest
+
+
+def flip_path(path):
+    bone, rest = _split_bone(path)
+    if bone is None:
+        return path
+    return _join_bone(bpy.utils.flip_name(bone), rest)
+
+
+def flip_sign(path, index):
+    """-1 where a mirrored pose (across X, bones with mirrored rolls) changes sign, as
+    Blender's own Paste Flipped does: location X, rotation Y and Z."""
+    prop = path.rsplit(".", 1)[-1]
+    if prop == "location" and index == 0:
+        return -1.0
+    if prop == "rotation_euler" and index in (1, 2):
+        return -1.0
+    if prop in ("rotation_quaternion", "rotation_axis_angle") and index in (2, 3):
+        return -1.0
+    return 1.0
+
+
+class NMT_OT_copy_keys(_KeyOp, bpy.types.Operator):
+    """Copy the selected keyframes, with their easing, to paste them on other channels"""
+    bl_idname = "nakan_motion.copy_keys"
+    bl_label = "Copy Keys"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        curves = []
+        first = None
+        for ch in core.channels(context):
+            kps = ch.fc.keyframe_points
+            datas = [_snap(kps[int(i)]) for i in ch.sel]
+            x0 = min(d["co"][0] for d in datas)
+            first = x0 if first is None else min(first, x0)
+            curves.append({"path": ch.fc.data_path, "index": ch.fc.array_index, "id": ch.idb,
+                           "group": ch.fc.group.name if ch.fc.group else None, "keys": datas})
+        if not curves:
+            return _done(self, 0, "")
+        _clip["keys"] = {"curves": curves, "first": first}
+        n = sum(len(c["keys"]) for c in curves)
+        self.report({"INFO"}, "%d keys copied from %d channels" % (n, len(curves)))
+        return {"FINISHED"}
+
+
+def _targets(context):
+    """Channels picked as targets: selected F-Curves, or every curve of a selected group."""
+    out = {}
+    for ch in core.channels(context, need_selection=False):
+        fc = ch.fc
+        if fc.select or (fc.group is not None and fc.group.select):
+            out.setdefault((fc.data_path, fc.array_index), []).append(ch)
+    return out
+
+
+def _bag_for(idb):
+    return core.channelbag(idb)
+
+
+class NMT_OT_paste_keys(_KeyOp, bpy.types.Operator):
+    """Paste the copied keys on the selected channels (same property). With Flipped, a
+    .L bone goes to its .R pair (and back) with the pose mirrored. With no channel
+    selected, it pastes on the same channels (or their mirror pair), creating them if needed"""
+    bl_idname = "nakan_motion.paste_keys"
+    bl_label = "Paste Keys"
+    flipped: BoolProperty(name="Flipped", default=False)
+    at_playhead: BoolProperty(name="At Playhead", default=True,
+                              description="The first copied key lands on the playhead (off: same frames as copied)")
+
+    @classmethod
+    def poll(cls, context):
+        return _clip["keys"] is not None
+
+    @classmethod
+    def description(cls, context, props):
+        if props.flipped:
+            return ("Paste the copied keys mirrored: a .L bone goes to its .R pair (and back), with location X "
+                    "and rotation Y/Z inverted. Target: the selected channels, or the mirror bone")
+        return "Paste the copied keys on the selected channels (or the same ones), replacing keys in that range"
+
+    def invoke(self, context, event):
+        self.at_playhead = context.scene.nakan_motion.paste_at == "PLAYHEAD"
+        return self.execute(context)
+
+    def execute(self, context):
+        clip = _clip["keys"]
+        scene = context.scene
+        dx = (scene.frame_current - clip["first"]) if self.at_playhead else 0.0
+        targets = _targets(context)
+        # bones (per ID) that the picked channels belong to: a copied curve that has no
+        # twin there yet (say rotation, when only location was keyed) is created on them
+        picked = {}
+        for chs in targets.values():
+            for t in chs:
+                if t.idb is not None:
+                    picked.setdefault(t.idb.as_pointer(), (t.idb, set()))[1].add(t.bone)
+        if targets:
+            # bones selected in the viewport also count as picked
+            for ob in context.scene.objects:
+                if ob.type == "ARMATURE" and ob.pose is not None and ob.mode == "POSE":
+                    sel = {pb.name for pb in ob.pose.bones if core.bone_selected(pb)}
+                    if sel:
+                        picked.setdefault(ob.as_pointer(), (ob, set()))[1].update(sel)
+        src_bones = {_split_bone(c["path"])[0] for c in clip["curves"]}
+        by_prop = {}
+        for (tpath, tidx), chs in targets.items():
+            by_prop.setdefault((_split_bone(tpath)[1], tidx), []).extend(chs)
+        plan = []
+        for c in clip["curves"]:
+            path = flip_path(c["path"]) if self.flipped else c["path"]
+            sign = flip_sign(c["path"], c["index"]) if self.flipped else 1.0
+            fcs = [t.fc for t in targets.get((path, c["index"]), [])]
+            if not fcs and not self.flipped and len(src_bones) == 1:
+                # plain Paste from one bone: onto the picked channels with the same property
+                fcs = [t.fc for t in by_prop.get((_split_bone(c["path"])[1], c["index"]), [])]
+                if not fcs and picked:
+                    rest = _split_bone(c["path"])[1]
+                    for idb, bones in picked.values():
+                        for b in bones:
+                            if b is not None:
+                                fc = _find_or_make(idb, _join_bone(b, rest), c["index"], b)
+                                if fc is not None:
+                                    fcs.append(fc)
+            if not fcs and picked:
+                bone, _rest = _split_bone(path)
+                for idb, bones in picked.values():
+                    if bone in bones or (bone is None and None in bones):
+                        fc = _find_or_make(idb, path, c["index"], c["group"])
+                        if fc is not None:
+                            fcs.append(fc)
+            plan.append((c, path, sign, fcs))
+        if not targets:
+            # nothing picked: the same channels, or their mirror pair, on the copied ID
+            fixed = []
+            for c, path, sign, _ in plan:
+                idb = c["id"]
+                try:
+                    idb.name
+                except (ReferenceError, AttributeError):
+                    idb = None
+                fc = _find_or_make(idb, path, c["index"], c["group"]) if idb is not None else None
+                fixed.append((c, path, sign, [fc] if fc is not None else []))
+            plan = fixed
+        n = 0
+        missing = 0
+        done = set()
+        for c, path, sign, fcs in plan:
+            if not fcs:
+                missing += 1
+                continue
+            for fc in fcs:
+                if fc.as_pointer() in done:
+                    continue
+                done.add(fc.as_pointer())
+                n += _paste_into(fc, c["keys"], dx, sign)
+        if missing and not n:
+            self.report({"WARNING"}, "No matching channel: select the target channels (or bones) first")
+            return {"CANCELLED"}
+        if missing:
+            self.report({"INFO"}, "%d keys pasted%s · %d channels had no match" % (
+                n, " flipped" if self.flipped else "", missing))
+            core.tag_redraw()
+            return {"FINISHED"}
+        return _done(self, n, "keys pasted flipped" if self.flipped else "keys pasted")
+
+
+def _find_or_make(idb, path, index, group):
+    """The F-Curve for path/index on the ID (created when the property exists)."""
+    bag = core.channelbag(idb)
+    if bag is not None:
+        for fc in bag.fcurves:
+            if fc.data_path == path and fc.array_index == index:
+                return fc
+    try:
+        idb.path_resolve(path)
+    except (ValueError, AttributeError):
+        return None
+    bone, _rest = _split_bone(path)
+    gname = bone if bone is not None else (group or "Object Transforms")
+    if bag is None:
+        return None
+    try:
+        return bag.fcurves.new(path, index=index, group_name=gname)
+    except (RuntimeError, TypeError):
+        return None
+
+
+def _paste_into(fc, keys, dx, sign):
+    xs = [d["co"][0] + dx for d in keys]
+    lo, hi = min(xs) - 1e-4, max(xs) + 1e-4
+    kps = fc.keyframe_points
+    # replace what is already there in the pasted range
+    for i in range(len(kps) - 1, -1, -1):
+        if lo <= kps[i].co[0] <= hi:
+            kps.remove(kps[i], fast=True)
+    _deselect(fc)
+    datas = []
+    for d in keys:
+        e = dict(d)
+        e["co"] = (d["co"][0] + dx, d["co"][1] * sign)
+        e["hl"] = (d["hl"][0] + dx, d["hl"][1] * sign)
+        e["hr"] = (d["hr"][0] + dx, d["hr"][1] * sign)
+        datas.append(e)
+    n = _put_all(fc, datas)
+    fc.update()
+    return n
+
+
 # ---------------------------------------------------------------- time offset
 class NMT_OT_time_offset(_KeyOp, bpy.types.Operator):
     """Move every key before or after the playhead (Shift: 10 times the frames)"""
@@ -674,7 +899,8 @@ def _track(scene, depsgraph=None):
 
 CLASSES = (NMT_OT_interpolation, NMT_OT_easy_ease, NMT_OT_clone, NMT_OT_reverse, NMT_OT_cascade,
            NMT_OT_align, NMT_OT_delete_static, NMT_OT_copy_ease, NMT_OT_paste_ease,
-           NMT_OT_copy_values, NMT_OT_paste_values, NMT_OT_time_offset)
+           NMT_OT_copy_values, NMT_OT_paste_values, NMT_OT_copy_keys, NMT_OT_paste_keys,
+           NMT_OT_time_offset)
 
 
 def register():

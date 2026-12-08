@@ -132,10 +132,11 @@ def bone_of(fc):
 
 class Channel:
     """One F-Curve in the editor scope, with its owner and selected keys."""
-    __slots__ = ("fc", "owner", "bone", "sel", "bag")
+    __slots__ = ("fc", "owner", "bone", "sel", "bag", "idb")
 
-    def __init__(self, fc, owner, bone, sel, bag):
+    def __init__(self, fc, owner, bone, sel, bag, idb=None):
         self.fc, self.owner, self.bone, self.sel, self.bag = fc, owner, bone, sel, bag
+        self.idb = idb  # the ID whose animation holds this curve (object, mesh, material...)
 
     @property
     def group_key(self):
@@ -187,7 +188,7 @@ def channels(context, need_selection=True, everything=False):
             sel = selected_indices(fc)
             if need_selection and not sel:
                 continue
-            out.append(Channel(fc, owner, b, sel, bag))
+            out.append(Channel(fc, owner, b, sel, bag, idb))
     return out
 
 
