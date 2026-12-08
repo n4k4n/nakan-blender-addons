@@ -628,11 +628,12 @@ class NMT_OT_copy_keys(_KeyOp, bpy.types.Operator):
 
 
 def _targets(context):
-    """Channels picked as targets: selected F-Curves, or every curve of a selected group."""
+    """Channels picked as targets: channels with selected keys, selected F-Curves, or
+    every curve of a selected group."""
     out = {}
     for ch in core.channels(context, need_selection=False):
         fc = ch.fc
-        if fc.select or (fc.group is not None and fc.group.select):
+        if len(ch.sel) or fc.select or (fc.group is not None and fc.group.select):
             out.setdefault((fc.data_path, fc.array_index), []).append(ch)
     return out
 
@@ -713,8 +714,9 @@ class NMT_OT_paste_keys(_KeyOp, bpy.types.Operator):
                         if fc is not None:
                             fcs.append(fc)
             plan.append((c, path, sign, fcs))
-        if not targets:
-            # nothing picked: the same channels, or their mirror pair, on the copied ID
+        if not any(p[3] for p in plan):
+            # nothing picked (or what is picked doesn't match): the same channels, or
+            # their mirror pair, on the copied ID
             fixed = []
             for c, path, sign, _ in plan:
                 idb = c["id"]

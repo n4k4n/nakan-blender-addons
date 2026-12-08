@@ -47,7 +47,7 @@ Coming from After Effects, easing in Blender always felt indirect: I had to push
 
 - Select keys and press **F9** (or the buttons in **Keys**) for Easy Ease. The shortcuts work in the Dope Sheet and the Graph Editor and can be turned off in the add-on preferences.
 - To repeat a movement, select the keys, move the playhead and click **Clone** (or **Clone Mirror** to go back the same way).
-- To mirror a side, select the keys of the `.L` bone and click **Copy** (under Clone). Click the `.R` channels (or the `.R` bone in the viewport) and click **Flipped**. The menu below chooses whether the keys land on the playhead or on the same frames they came from. **Paste** does the same without mirroring.
+- To mirror a side, select the keys of the `.L` bone and click **Copy** (under Clone). Select the `.R` keys, channels or bone and click **Flipped** (if nothing on that side is picked, it goes straight to the mirror bone). The menu below chooses whether the keys land on the playhead or on the same frames they came from. **Paste** does the same without mirroring.
 - In **Ease Copy**, select a key with the easing you like, click **Copy**, select other keys and click **Paste**.
 - In **Time Offset**, type the frames and use the four buttons to push the keys before or after the playhead. Hold **Shift** for 10 times the value.
 

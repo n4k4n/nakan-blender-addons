@@ -177,6 +177,35 @@ w2 = [fc for fc in bag.fcurves if "wing_002.R" in fc.data_path and fc.data_path.
 check("Paste (not flipped) leaves the bones not picked alone",
       all(k.co[0] != 1 or abs(k.co[1] - vals[0]) > 1e-6 for k in w2.keyframe_points))
 
+# 7. the real case: .R keys selected (not the channels), plus a stray channel picked
+for fc in list(bag.fcurves):
+    if ".R" in fc.data_path:
+        for k in list(fc.keyframe_points)[1:]:
+            fc.keyframe_points.remove(fc.keyframe_points[1])
+pick(".L")
+bpy.ops.nakan_motion.copy_keys()
+for pb in rig.pose.bones:
+    pb.select = False
+for fc in bag.fcurves:
+    fc.select = False
+    if fc.group:
+        fc.group.select = False
+    for k in fc.keyframe_points:
+        k.select_control_point = ".R" in fc.data_path
+check("Paste Flipped onto selected .R keys: done", bpy.ops.nakan_motion.paste_keys(flipped=True, at_playhead=False) == {"FINISHED"})
+check("Paste Flipped onto selected .R keys: exact mirror", worst_mirror(frames) < 1e-4, worst_mirror(frames))
+pick(".L")
+bpy.ops.nakan_motion.copy_keys()
+for fc in list(bag.fcurves):
+    if ".R" in fc.data_path:
+        bag.fcurves.remove(fc)
+for fc in bag.fcurves:
+    for k in fc.keyframe_points:
+        k.select_control_point = False
+    fc.select = fc.data_path.endswith('wing_001.L"].scale') and fc.array_index == 0
+check("Paste Flipped with an unrelated channel picked: goes to the mirror bone",
+      bpy.ops.nakan_motion.paste_keys(flipped=True, at_playhead=False) == {"FINISHED"} and worst_mirror(frames) < 1e-4)
+
 # 6. undo-friendly: nothing copied → Paste is disabled
 mt.tools._clip["keys"] = None
 check("Paste is disabled before anything is copied", not bpy.ops.nakan_motion.paste_keys.poll())
