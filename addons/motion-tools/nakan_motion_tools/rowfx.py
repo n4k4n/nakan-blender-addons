@@ -152,16 +152,20 @@ def lay_xscale(v2d):
 
 
 def _gap_rects(lay, x0, x1, ylo, yhi):
+    """A thin dark line in the gap above each object/scene row, never over its name."""
     out = []
-    th = max(3.0, 0.3 * lay.step) / lay.px_per_unit
+    th = max(2.0, round(0.13 * lay.step)) / lay.px_per_unit
     for i, r in enumerate(lay.rows):
         if r.kind not in rows.TOP or i == 0 or lay.rows[i - 1].kind == "SUMMARY":
             continue
         _, ymax = lay.row_y(i)
-        y_top = ymax + lay.skip
-        if y_top < ylo or y_top - th > yhi:
+        # from the top edge of the row upward: covers the gap and only the bottom
+        # edge of the row above, where nothing is drawn
+        y0 = ymax + 0.5 / lay.px_per_unit
+        y1 = y0 + th
+        if y1 < ylo or y0 > yhi:
             continue
-        out.append(_rect(x0, y_top - th, x1, y_top))
+        out.append(_rect(x0, y0, x1, y1))
     return out
 
 
