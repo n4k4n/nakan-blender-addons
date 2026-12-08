@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_motion_tools"
-version = "1.1.1"
+version = "1.1.2"
 name = "Nakan Motion Tools"
 tagline = "After Effects-style speed graph and keyframe tools for the Dope Sheet and Graph Editor"
 maintainer = "Nakan"

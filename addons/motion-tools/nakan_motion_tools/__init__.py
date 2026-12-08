@@ -193,6 +193,7 @@ class _MotionPanel(_Base):
 class _KeysPanel(_Base):
     bl_label = "Keys"
     bl_order = 1
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
         layout = self.layout
@@ -219,6 +220,7 @@ class _KeysPanel(_Base):
 class _EasePanel(_Base):
     bl_label = "Ease Copy"
     bl_order = 2
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
         layout = self.layout
@@ -236,6 +238,7 @@ class _EasePanel(_Base):
 class _TimePanel(_Base):
     bl_label = "Time Offset"
     bl_order = 3
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
         st = context.scene.nakan_motion
@@ -324,7 +327,7 @@ class NakanMotionPrefs(bpy.types.AddonPreferences):
                               description="A dark divider above each object in the Dope Sheet, to tell the objects apart "
                                           "when they are open",
                               update=lambda self, ctx: rowfx.tag_redraw())
-    gap_darkness: IntProperty(name="Darkness", default=45, min=5, max=120, subtype="FACTOR",
+    gap_darkness: IntProperty(name="Darkness", default=120, min=5, max=120, subtype="FACTOR",
                               description="How dark the divider between objects is",
                               update=lambda self, ctx: rowfx.tag_redraw())
 
