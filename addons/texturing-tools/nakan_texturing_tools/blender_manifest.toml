@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "nakan_texturing_tools"
-version = "1.1.0"
+version = "1.1.1"
 name = "Nakan Texturing Tools"
 tagline = "Painting tools, seamless surface blur, distort and normal maps"
 maintainer = "Nakan <alansueji@gmail.com>"

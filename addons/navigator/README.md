@@ -14,6 +14,7 @@ It started as Scene Switcher. Some of my files end up with lots of scenes, so I 
 - **Actions menu**: in the Dope Sheet, Graph Editor and NLA the shortcut opens Actions instead, with a red hint at the top so you know which menu you are in. It follows your scene groups: scene, then each animated object, then its actions.
 - **Open an action for editing**: in the Dope Sheet or Graph Editor, clicking an action selects its object (switching scene if needed) and opens it. If the action is already in the NLA, it enters tweak mode on its strip, so it does not cover the rest of the NLA.
 - **Add actions to the NLA**: in the NLA, clicking an action adds it as a strip to the active object's active track, stuck to the mouse until you click, like Blender's own Add menus. If it was the object's active action, it leaves that slot like with Push Down, so it doesn't play on top of the NLA and hide the strip.
+- **Replace a strip**: select a strip in the NLA or the Video Sequencer and pick an action or scene from the menu: it takes the strip's place and keeps its edit, like Alt+dragging footage onto a layer in After Effects. In the NLA the strip keeps its timing, scale, repeat, influence and blend; in the Sequencer it keeps its in and out points, channel, modifiers, transform, keyframes and the effects plugged into it. Alt + click adds a new strip instead.
 - **New action**: start a new, empty action from the object's submenu. The one you were working on gets a fake user, so it is kept and stays listed under the object.
 - **Action groups**: each object can have its own groups of actions. Shift, Ctrl or Cmd + click an action to clone it, rename it, or move it in or out of a group.
 - **Materials menu**: in the Shader Editor the shortcut opens Materials, organized only by your groups, with the ungrouped ones in Unassigned. Clicking a material always acts on the active object: if it already has the material, its slot becomes active for editing; if not, the same material (shared, not a copy) goes into an empty slot or a new one. In Edit Mode it is also assigned to the selected faces.
@@ -34,6 +35,7 @@ It started as Scene Switcher. Some of my files end up with lots of scenes, so I 
 6. To clone a scene, Shift, Ctrl or Cmd + click it and pick **Clone**. Type a name, choose the group and the type of copy: Full Copy (everything independent), Linked Copy (new objects sharing the same meshes and materials) or Copy Settings (only the scene settings, no objects). Blender switches to the copy right away. For a scene with view layers, **Clone scene** is in its submenu.
 7. If a scene has more than one view layer, hover it to see its layers and click one to open the scene on that layer. Shift, Ctrl or Cmd + click a view layer to rename, duplicate or delete it. To add a view layer, use **New View Layer** in the same submenu, or Shift + click a scene that has only one.
 8. In the Video Sequencer, press **Shift+A > Scene**. Scenes are shown with your groups, and a scene with view layers opens a submenu to pick the layer for the strip.
+9. To replace strips in the Video Sequencer, select them, press **Ctrl+Alt+Shift+S** with the mouse over the Sequencer and click a scene (or one of its view layers). A scene strip just switches its scene, so everything on it stays, retiming included, and its in and out points stay where they were. A movie, image, clip or mask strip becomes a scene strip with the same in and out points, channel, blend, transform, crop, modifiers and keyframes, and effects that used it now use the new strip (retiming is not carried over in this case). Alt + click a scene to add a new strip instead. With no strip selected, the shortcut opens the regular scene menu.
 
 ### Actions
 
@@ -43,7 +45,8 @@ It started as Scene Switcher. Some of my files end up with lots of scenes, so I 
 4. To start a new action, use **New action...** in the object's submenu, or **New action here...** inside one of its groups. The current action gets a fake user and the new, empty one is ready to key.
 5. To add an action to the NLA, select the object that gets the strip and click one of its tracks to make it active. Then, with the mouse over the **NLA**, press the shortcut and click the action. The strip is added at the current frame and follows the mouse until you click. If there is no room there, or no active track, a new track is created above. If the action was the object's active action, it stops being active, since it now lives in the strip.
 6. Shift, Ctrl or Cmd + click an action to **Clone** it, **Rename** it, or move it to a group, a **New group**, or out of its group. Groups only exist inside their object. Rename or delete a group from inside it; deleting a group never deletes its actions.
-7. Actions that no object uses are listed in **Actions without object**, at the end of the menu.
+7. To replace a strip, click it in the NLA (it can be several), press the shortcut and click the action. The strip keeps its place, length, scale, repeat, influence (animated too), blend and extrapolation. If it showed the whole old action, it now shows the whole new one, stopping before the next strip; if you had trimmed it, the trim stays. A strip with the old action's name gets the new name. To add a new strip while strips are selected, Alt + click the action.
+8. Actions that no object uses are listed in **Actions without object**, at the end of the menu.
 
 ### Materials
 
@@ -58,7 +61,7 @@ It started as Scene Switcher. Some of my files end up with lots of scenes, so I 
 
 ### Preferences
 
-To use another shortcut, the mode where each scene opens its own submenu, or to turn off the Video Sequencer, Actions or Materials menu, go to **Edit > Preferences > Add-ons > Nakan Navigator**.
+To use another shortcut, the mode where each scene opens its own submenu, or to turn off the Video Sequencer, Actions or Materials menu or the strip replacing, go to **Edit > Preferences > Add-ons > Nakan Navigator**.
 
 Coming from Scene Switcher: disable Scene Switcher Menu before enabling Nakan Navigator, since both use the same shortcut. Your scene groups are kept.
 

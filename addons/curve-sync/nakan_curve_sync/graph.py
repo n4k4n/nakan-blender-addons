@@ -394,10 +394,10 @@ class NKCS_GraphSettings(bpy.types.PropertyGroup):
 
 
 class NKCS_PT_graph_final(bpy.types.Panel):
-    bl_label = "Final Curve"
+    bl_label = "Nakan Final Curve"
     bl_space_type = "GRAPH_EDITOR"
     bl_region_type = "UI"
-    bl_category = "Curve Sync"
+    bl_category = "Nakan Curve Sync"
 
     def draw_header(self, context):
         self.layout.prop(context.window_manager.nkcs_graph, "enabled", text="")
@@ -432,10 +432,10 @@ class NKCS_PT_graph_final(bpy.types.Panel):
 
 
 class NKCS_PT_graph_sync(bpy.types.Panel):
-    bl_label = "Sync Curves"
+    bl_label = "Nakan Sync Curves"
     bl_space_type = "GRAPH_EDITOR"
     bl_region_type = "UI"
-    bl_category = "Curve Sync"
+    bl_category = "Nakan Curve Sync"
 
     def draw(self, context):
         from .marks import draw_curve_list

@@ -2,7 +2,7 @@ bl_info = {
     "name": "Nakan Navigator",
     "description": "Menus at the mouse that organize loose lists into groups: scenes and view layers "
                    "everywhere, actions in the Dope Sheet, Graph Editor and NLA, materials in the Shader Editor",
-    "version": (2, 3, 1),
+    "version": (2, 4, 0),
     "blender": (4, 0, 0),
     "category": "Interface",
 }
@@ -515,9 +515,19 @@ class NKSCENE_OT_vse_add_scene(Operator):
     bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
     scene: StringProperty()
     view_layer: StringProperty()
+    replace: BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'})
 
     def invoke(self, context, event):
+        if self.replace and not event.alt:
+            return self._replace(context)
         return self._add(context, 'INVOKE_DEFAULT')
+
+    def _replace(self, context):
+        sc = bpy.data.scenes.get(self.scene)
+        if not sc:
+            return {'CANCELLED'}
+        return vse_replace_selected(self, context, sc, sc.view_layers.get(self.view_layer)
+                                    if self.view_layer else None)
 
     def execute(self, context):
         return self._add(context, 'EXEC_DEFAULT')
@@ -737,12 +747,22 @@ def vse_candidate_scenes(context):
     return [s for s in visible_scenes() if s != cur]
 
 
-def draw_vse_scene_item(layout, sc):
+def vse_replace_flag(layout, context):
+    """Replace mode travels to the submenus as a context pointer."""
+    rep = getattr(context, "nk_vse_replace", None)
+    if rep is not None:
+        layout.context_pointer_set("nk_vse_replace", rep)
+    return rep is not None
+
+
+def draw_vse_scene_item(layout, sc, replace=False):
     if has_view_layers(sc):
         layout.context_pointer_set("nk_vse_scene", sc)
         layout.menu("NKSCENE_MT_vse_view_layers", text=sc.name, icon='SCENE_DATA')
     else:
-        layout.operator("nk_scene.vse_add_scene", text=sc.name, icon='SCENE_DATA').scene = sc.name
+        op = layout.operator("nk_scene.vse_add_scene", text=sc.name, icon='SCENE_DATA')
+        op.scene = sc.name
+        op.replace = replace
 
 
 class NKSCENE_MT_vse_view_layers(Menu):
@@ -752,6 +772,7 @@ class NKSCENE_MT_vse_view_layers(Menu):
     def draw(self, context):
         layout = self.layout
         layout.operator_context = 'INVOKE_REGION_WIN'
+        replace = vse_replace_flag(layout, context)
         sc = getattr(context, "nk_vse_scene", None)
         if sc is None:
             layout.label(text="Scene unavailable")
@@ -760,6 +781,7 @@ class NKSCENE_MT_vse_view_layers(Menu):
             op = layout.operator("nk_scene.vse_add_scene", text=vl.name, icon='RENDERLAYERS')
             op.scene = sc.name
             op.view_layer = vl.name
+            op.replace = replace
 
 
 def draw_vse_group_entries(layout, groups, tree, scenes):
@@ -787,6 +809,7 @@ class NKSCENE_MT_vse_group(Menu):
     def draw(self, context):
         layout = self.layout
         layout.operator_context = 'INVOKE_REGION_WIN'
+        replace = vse_replace_flag(layout, context)
         group = group_from_pointer(getattr(context, "nk_vse_group_ptr", None))
         if not group:
             layout.label(text="Group unavailable")
@@ -798,7 +821,7 @@ class NKSCENE_MT_vse_group(Menu):
         if subs and members:
             layout.separator()
         for sc in members:
-            draw_vse_scene_item(layout, sc)
+            draw_vse_scene_item(layout, sc, replace)
 
 
 class NKSCENE_MT_vse_add_scene(Menu):
@@ -806,21 +829,26 @@ class NKSCENE_MT_vse_add_scene(Menu):
     bl_label = "Scene"
 
     def draw(self, context):
-        layout = self.layout
-        layout.operator_context = 'INVOKE_REGION_WIN'
-        scenes = vse_candidate_scenes(context)
+        draw_vse_scene_list(self.layout, context, replace=False)
 
-        tree = group_tree()
-        groups = draw_vse_group_entries(layout, child_groups(tree, ""), tree, scenes)
 
-        ungrouped = [s for s in scenes if not s.nk_scene_group]
-        if groups and ungrouped:
-            layout.separator()
-        for sc in ungrouped:
-            draw_vse_scene_item(layout, sc)
-        if not scenes:
-            layout.label(text="No other scenes")
+def draw_vse_scene_list(layout, context, replace):
+    layout.operator_context = 'INVOKE_REGION_WIN'
+    host = vse_host(context)
+    scenes = [s for s in vse_candidate_scenes(context) if s != host]
 
+    tree = group_tree()
+    groups = draw_vse_group_entries(layout, child_groups(tree, ""), tree, scenes)
+
+    ungrouped = [s for s in scenes if not s.nk_scene_group]
+    if groups and ungrouped:
+        layout.separator()
+    for sc in ungrouped:
+        draw_vse_scene_item(layout, sc, replace)
+    if not scenes:
+        layout.label(text="No other scenes")
+
+    if not replace:
         layout.separator()
         layout.operator_menu_enum("sequencer.scene_strip_add_new", "type", text="New Scene", icon='ADD')
 
@@ -1052,11 +1080,18 @@ class NKNAV_MT_actions(Menu):
             return
         layout = self.layout
         layout.operator_context = 'INVOKE_REGION_WIN'
-        hint = ("Click: add to the active object's NLA" if ed == 'NLA_EDITOR'
-                else "Click: open the action for editing")
+        n_rep = len(nla_replace_targets(context)) if ed == 'NLA_EDITOR' and replace_enabled() else 0
+        if n_rep:
+            hint = f"Click: replace the selected strip{'s' if n_rep > 1 else ''} (keeps its edit)"
+        elif ed == 'NLA_EDITOR':
+            hint = "Click: add to the active object's NLA"
+        else:
+            hint = "Click: open the action for editing"
         col = layout.column()
         col.alert = True
-        col.label(text=hint, icon='ACTION')
+        col.label(text=hint, icon='FILE_REFRESH' if n_rep else 'ACTION')
+        if n_rep:
+            col.label(text="Alt + click: add as a new strip", icon='BLANK1')
         col.label(text="Shift / Cmd + click: options", icon='BLANK1')
         layout.separator()
 
@@ -1248,14 +1283,17 @@ class NKNAV_OT_action_pick(Operator):
     bl_label = "Pick action"
     bl_description = ("Dope Sheet / Graph Editor: open this action for editing "
                       "(tweak mode when it is in the NLA).\n"
-                      "NLA: add it as a strip to the active object's active track.\n"
+                      "NLA: add it as a strip to the active object's active track; "
+                      "with strips selected, replace their action (Alt+Click adds instead).\n"
                       "Shift/Cmd/Ctrl+Click: clone, rename and group options")
     bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
     action: StringProperty()
     object: StringProperty()
     scene: StringProperty()
+    add_new: BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'})
 
     def invoke(self, context, event):
+        self.add_new = event.alt
         if event.shift or event.ctrl or event.oskey:
             wm = context.window_manager
             wm.nk_act_target = self.action
@@ -1272,6 +1310,10 @@ class NKNAV_OT_action_pick(Operator):
         if act is None:
             return {'CANCELLED'}
         if anim_editor(context) == 'NLA_EDITOR':
+            if not self.add_new and replace_enabled():
+                targets = nla_replace_targets(context)
+                if targets:
+                    return nla_replace_selected(self, context, act, targets)
             return self.add_to_nla(context, act, grab)
         return self.open_for_edit(context, act)
 
@@ -2186,6 +2228,9 @@ class NKNAV_OT_call_menu(Operator):
             name = NKNAV_MT_actions.bl_idname
         elif shader_object_editor(context) and (p is None or p.material_menu):
             name = NKNAV_MT_materials.bl_idname
+        elif (context.area is not None and context.area.type == 'SEQUENCE_EDITOR'
+              and replace_enabled() and vse_replace_targets(context)):
+            name = NKSCENE_MT_vse_replace.bl_idname
         bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=name)
         return {'FINISHED'}
 
@@ -2323,7 +2368,340 @@ class NKNAV_MT_ctx_group(Menu):
             layout.label(text="Nothing to group here")
 
 
-extra_classes = (NKNAV_MT_mat_unassigned, NKNAV_MT_ctx_group)
+# ---------------------------------------------------------------------------
+# Replace the selected strip (like Alt+drag onto a layer in After Effects):
+# NLA: the strip gets the new action and keeps timing, scale, repeat, influence,
+#      blend, extrapolation, animated influence/time...
+# VSE: the strip gets the new scene and keeps its in/out, channel, modifiers,
+#      transform, crop, blend, keyframes, effects plugged into it, retiming...
+# ---------------------------------------------------------------------------
+
+import re as _re
+
+
+def replace_enabled():
+    p = get_prefs()
+    return p is None or p.replace_selected
+
+
+def _is_auto_name(name, base):
+    return bool(base) and _re.fullmatch(_re.escape(base) + r"(\.\d{3})?", name) is not None
+
+
+# -- NLA ---------------------------------------------------------------------
+
+def nla_replace_targets(context):
+    """(object, animdata, track, strip) for every selected action strip shown in the NLA."""
+    space = getattr(context, "space_data", None)
+    ds = getattr(space, "dopesheet", None)
+    only_sel = bool(ds and ds.show_only_selected)
+    show_hidden = bool(ds and ds.show_hidden)
+    obs = context.selected_objects if only_sel else context.view_layer.objects
+    out = []
+    for o in obs:
+        try:
+            if not show_hidden and not o.visible_get():
+                continue
+        except Exception:
+            continue
+        ad = o.animation_data
+        if ad is None:
+            continue
+        for t in ad.nla_tracks:
+            if t.lock:
+                continue
+            for s in t.strips:
+                if s.select and s.type == 'CLIP':
+                    out.append((o, ad, t, s))
+    return out
+
+
+def _action_range(act):
+    try:
+        a, b = act.frame_range
+        return float(a), float(b)
+    except Exception:
+        return None
+
+
+def nla_replace_action(ob, track, strip, act):
+    old = strip.action
+    if old == act:
+        return False
+    rng = _action_range(old) if old is not None else None
+    # Strip showing the whole old action: it shows the whole new one too.
+    # Trimmed strip: keep the trim (same source frames), like After Effects.
+    was_full = (rng is not None and abs(strip.action_frame_start - rng[0]) < 1e-3
+                and abs(strip.action_frame_end - rng[1]) < 1e-3)
+    auto_name = old is not None and _is_auto_name(strip.name, old.name)
+
+    strip.action = act
+    assign_slot(strip, act, ob)
+
+    new = _action_range(act)
+    if was_full and new and new[1] > new[0]:
+        # Don't run over the next strip of the track (Blender would push it away)
+        limit = None
+        for s in track.strips:
+            if s != strip and s.frame_start >= strip.frame_end - 1e-3:
+                limit = s.frame_start if limit is None else min(limit, s.frame_start)
+        mult = max(strip.scale * strip.repeat, 1e-6)
+        end = new[1]
+        if limit is not None and strip.frame_start + (new[1] - new[0]) * mult > limit:
+            end = new[0] + (limit - strip.frame_start) / mult
+        try:
+            if new[0] > strip.action_frame_end:
+                strip.action_frame_end = end
+                strip.action_frame_start = new[0]
+            else:
+                strip.action_frame_start = new[0]
+                strip.action_frame_end = end
+        except Exception:
+            pass
+    if auto_name:
+        strip.name = act.name
+    return True
+
+
+def nla_replace_selected(op, context, act, targets):
+    done = 0
+    for ob, ad, track, strip in targets:
+        if ad.use_tweak_mode:
+            ad.use_tweak_mode = False
+        if nla_replace_action(ob, track, strip, act):
+            done += 1
+        if ad.action == act:
+            # as the active action it would play on top of the NLA and hide the strip
+            ad.action = None
+    if act.nk_owner is None and targets:
+        act.nk_owner = targets[0][0]
+    if done:
+        op.report({'INFO'}, f"Replaced {done} strip{'s' if done > 1 else ''} with \"{act.name}\"")
+    else:
+        op.report({'INFO'}, f"The selected strip already uses \"{act.name}\"")
+    return {'FINISHED'}
+
+
+# -- Video Sequencer ------------------------------------------------------------
+
+VSE_REPLACEABLE = {'SCENE', 'MOVIE', 'IMAGE', 'MOVIECLIP', 'MASK'}
+
+_VSE_COPY = ("blend_type", "blend_alpha", "mute", "color_tag", "use_default_fade", "effect_fader",
+             "use_flip_x", "use_flip_y", "use_float", "use_reverse_frames", "use_deinterlace",
+             "color_saturation", "color_multiply", "multiply_alpha", "strobe", "alpha_mode")
+_VSE_XFORM = ("offset_x", "offset_y", "scale_x", "scale_y", "rotation", "origin", "filter")
+_VSE_CROP = ("min_x", "max_x", "min_y", "max_y")
+
+
+def vse_host(context):
+    # Blender 5.x: the sequencer edits the workspace's sequencer scene
+    return getattr(context, "sequencer_scene", None) or context.scene
+
+
+def vse_replace_targets(context):
+    host = vse_host(context)
+    ed = host.sequence_editor if host else None
+    if ed is None:
+        return []
+    sel = getattr(context, "selected_strips", None)
+    if sel is None:
+        sel = [s for s in ed.strips_all if s.select]
+    return [s for s in sel if s.type in VSE_REPLACEABLE and not s.lock]
+
+
+def _vse_name(sc, vl):
+    return f"{sc.name} | {vl.name}" if vl is not None and has_view_layers(sc) else sc.name
+
+
+def _vse_auto_name(strip):
+    if strip.type == 'SCENE':
+        sc = strip.scene
+        return sc is not None and (_is_auto_name(strip.name, sc.name)
+                                   or strip.name.startswith(sc.name + " | "))
+    base = ""
+    if strip.type == 'MOVIE':
+        base = bpy.path.basename(strip.filepath)
+    elif strip.type == 'IMAGE' and len(strip.elements):
+        base = strip.elements[0].filename
+    elif strip.type == 'MOVIECLIP' and strip.clip:
+        base = strip.clip.name
+    elif strip.type == 'MASK' and strip.mask:
+        base = strip.mask.name
+    return _is_auto_name(strip.name, base)
+
+
+def _restore_range(strip, fs, fe):
+    for _ in range(2):
+        try:
+            if strip.frame_final_start != fs:
+                strip.frame_final_start = fs
+        except Exception:
+            pass
+        try:
+            if strip.frame_final_end != fe:
+                strip.frame_final_end = fe
+        except Exception:
+            pass
+
+
+def _strip_path(name):
+    return 'sequence_editor.strips_all["%s"]' % bpy.utils.escape_identifier(name)
+
+
+def _iter_fcurves(idb):
+    ad = getattr(idb, "animation_data", None)
+    if ad is None:
+        return
+    act = ad.action
+    if act is not None:
+        for layer in getattr(act, "layers", ()):
+            for st in layer.strips:
+                for cb in getattr(st, "channelbags", ()):
+                    yield from cb.fcurves
+    yield from ad.drivers
+
+
+def _repath(idb, old, new):
+    a, b = _strip_path(old), _strip_path(new)
+    for fc in _iter_fcurves(idb):
+        if fc.data_path.startswith(a):
+            fc.data_path = b + fc.data_path[len(a):]
+
+
+def vse_swap_scene(strip, sc, vl):
+    """Scene strip: only its scene changes, so every edit on it stays."""
+    fs, fe = strip.frame_final_start, strip.frame_final_end
+    auto = _vse_auto_name(strip)
+    strip.scene = sc
+    try:
+        strip.view_layer = vl
+    except Exception:
+        pass
+    cam = getattr(strip, "scene_camera", None)
+    if cam is not None and sc.objects.get(cam.name) != cam:
+        strip.scene_camera = None
+    _restore_range(strip, fs, fe)
+    if auto:
+        strip.name = _vse_name(sc, vl)  # keyframes follow the rename
+    return strip
+
+
+def _copy_modifiers(ed, src, dst):
+    if not len(src.modifiers):
+        return
+    for s in ed.strips_all:
+        s.select = False
+    src.select = True
+    dst.select = True
+    ed.active_strip = src
+    try:
+        bpy.ops.sequencer.strip_modifier_copy(type='REPLACE')
+    except Exception:
+        pass
+
+
+def vse_rebuild_as_scene(host, ed, strip, sc, vl):
+    """Movie/image/clip/mask strip: a scene strip takes its place with the same edit."""
+    old_name = strip.name
+    auto = _vse_auto_name(strip)
+    fs, fe, ch = strip.frame_final_start, strip.frame_final_end, strip.channel
+    meta = strip.parent_meta()
+    coll = meta.strips if meta else ed.strips
+    top = max((s.channel for s in coll), default=1)
+    new = coll.new_scene("nk_replace_tmp", sc, min(top + 1, 128), int(strip.frame_start))
+    if vl is not None:
+        try:
+            new.view_layer = vl
+        except Exception:
+            pass
+    for p in _VSE_COPY:
+        if hasattr(strip, p) and hasattr(new, p):
+            try:
+                setattr(new, p, getattr(strip, p))
+            except Exception:
+                pass
+    for grp, names in (("transform", _VSE_XFORM), ("crop", _VSE_CROP)):
+        a, b = getattr(strip, grp, None), getattr(new, grp, None)
+        if a is not None and b is not None:
+            for p in names:
+                try:
+                    setattr(b, p, getattr(a, p))
+                except Exception:
+                    pass
+    _copy_modifiers(ed, strip, new)
+    for e in ed.strips_all:  # effects plugged into the old strip
+        for attr in ("input_1", "input_2"):
+            if getattr(e, attr, None) == strip:
+                try:
+                    setattr(e, attr, new)
+                except Exception:
+                    pass
+    was_active = ed.active_strip == strip
+    strip.name = "nk_replace_old"        # its keyframes follow this name...
+    new.name = _vse_name(sc, vl) if auto else old_name
+    _repath(host, "nk_replace_old", new.name)  # ...and move to the new strip
+    coll.remove(strip)
+    try:
+        new.channel = ch
+    except Exception:
+        pass
+    _restore_range(new, fs, fe)
+    if was_active:
+        ed.active_strip = new
+    return new
+
+
+def vse_replace_selected(op, context, sc, vl):
+    host = vse_host(context)
+    ed = host.sequence_editor if host else None
+    if ed is None:
+        return {'CANCELLED'}
+    if sc == host:
+        op.report({'WARNING'}, "A scene can't be placed inside its own sequencer")
+        return {'CANCELLED'}
+    targets = vse_replace_targets(context)
+    if not targets:
+        op.report({'WARNING'}, "Select a strip to replace")
+        return {'CANCELLED'}
+    active = ed.active_strip
+    done = []
+    for s in targets:
+        if s.type == 'SCENE':
+            done.append(vse_swap_scene(s, sc, vl))
+        else:
+            was_active = s == active
+            new = vse_rebuild_as_scene(host, ed, s, sc, vl)
+            done.append(new)
+            if was_active:
+                active = new
+    for s in ed.strips_all:
+        s.select = False
+    for s in done:
+        s.select = True
+    ed.active_strip = active if active in done else done[0]
+    op.report({'INFO'}, f"Replaced {len(done)} strip{'s' if len(done) > 1 else ''} with \"{sc.name}\"")
+    return {'FINISHED'}
+
+
+class NKSCENE_MT_vse_replace(Menu):
+    bl_idname = "NKSCENE_MT_vse_replace"
+    bl_label = "Replace Strip"
+    bl_options = {'SEARCH_ON_KEY_PRESS'}
+
+    def draw(self, context):
+        layout = self.layout
+        n = len(vse_replace_targets(context))
+        col = layout.column()
+        col.alert = True
+        col.label(text=f"Click: replace the selected strip{'s' if n > 1 else ''} (keeps its edit)",
+                  icon='FILE_REFRESH')
+        col.label(text="Alt + click: add as a new strip", icon='BLANK1')
+        layout.separator()
+        layout.context_pointer_set("nk_vse_replace", vse_host(context))
+        draw_vse_scene_list(layout, context, replace=True)
+
+
+extra_classes = (NKNAV_MT_mat_unassigned, NKNAV_MT_ctx_group, NKSCENE_MT_vse_replace)
 
 
 # ---------------------------------------------------------------------------
@@ -2435,6 +2813,13 @@ class NKSCENE_Prefs(AddonPreferences):
                     "on the active object. Off: the regular scene menu",
         default=True,
     )
+    replace_selected: BoolProperty(
+        name="Replace the selected strip (NLA and Video Sequencer)",
+        description="With strips selected, the shortcut menu replaces them instead of adding, "
+                    "keeping their edit (timing, influence, effects...), like Alt+drag in After "
+                    "Effects. Alt+click a menu item to add a new strip anyway",
+        default=True,
+    )
     vse_add_menu: BoolProperty(
         name="Video Sequencer: Add > Scene with groups and view layers",
         description="Replaces the Scene list of the Sequencer's Add menu (Shift+A): "
@@ -2449,6 +2834,7 @@ class NKSCENE_Prefs(AddonPreferences):
         layout.prop(self, "vse_add_menu")
         layout.prop(self, "action_menu")
         layout.prop(self, "material_menu")
+        layout.prop(self, "replace_selected")
         layout.separator()
         layout.label(text="Shortcut (works in every mode):")
         row = layout.row(align=True)

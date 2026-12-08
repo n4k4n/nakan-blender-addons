@@ -2,7 +2,7 @@
 bl_info = {
     "name": "Nakan Paintover PSD",
     "author": "Nakan",
-    "version": (1, 1, 1),
+    "version": (1, 1, 2),
     "blender": (4, 2, 0),
     "location": "Properties > Output > Paintover PSD  |  Render > Render Paintover PSD",
     "description": "Render straight to a layered PSD with the render, flat colors, shadows and "
@@ -513,7 +513,7 @@ class NKPAINT_OT_make_catcher(Operator):
 # ---------------------------------------------------------------------------
 
 class NKPAINT_PT_panel(Panel):
-    bl_label = "Paintover PSD"
+    bl_label = "Nakan Paintover PSD"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "output"

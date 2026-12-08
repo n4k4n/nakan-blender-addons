@@ -568,10 +568,10 @@ def _active_strip(context):
 
 
 class NKCS_PT_vse(bpy.types.Panel):
-    bl_label = "Sync Curves"
+    bl_label = "Nakan Sync Curves"
     bl_space_type = "SEQUENCE_EDITOR"
     bl_region_type = "UI"
-    bl_category = "Curve Sync"
+    bl_category = "Nakan Curve Sync"
 
     @classmethod
     def poll(cls, context):
@@ -608,7 +608,7 @@ class NKCS_PT_vse_display(bpy.types.Panel):
     bl_label = "Display"
     bl_space_type = "SEQUENCE_EDITOR"
     bl_region_type = "UI"
-    bl_category = "Curve Sync"
+    bl_category = "Nakan Curve Sync"
     bl_parent_id = "NKCS_PT_vse"
     bl_options = {"DEFAULT_CLOSED"}
 

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Nakan Texturing Tools",
     "author": "Nakan + Claude",
-    "version": (1, 1, 0),
+    "version": (1, 1, 1),
     "blender": (4, 2, 0),
     "location": "3D View / Image Editor > Sidebar (N) > Nakan Texturing Tools  |  Alt+V no Texture Paint",
     "description": "Elliptical tip, automatic spacing, align to normal, restrict to the clicked face, color variation, painting on two layers (primary and secondary color), seamless blur and distort on the mesh surface, 2D blur on the texture and normals from colors. Vector layers are a separate add-on: Nakan Vector Texturing",
@@ -3334,7 +3334,7 @@ def _draw_uv_blur_box(layout, props, big=False):
 
 
 class PTL_PT_blur_image_editor(bpy.types.Panel):
-    bl_label = "Blur"
+    bl_label = "Nakan Blur"
     bl_space_type = 'IMAGE_EDITOR'
     bl_region_type = 'UI'
     bl_category = "Nakan Texturing Tools"

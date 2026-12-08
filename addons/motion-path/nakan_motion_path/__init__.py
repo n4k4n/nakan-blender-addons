@@ -671,8 +671,8 @@ class NKPATH_OT_select_path(bpy.types.Operator):
 class NKPATH_PT_main(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Motion Path"
-    bl_label = "Motion Path"
+    bl_category = "Nakan Motion Path"
+    bl_label = "Nakan Motion Path"
 
     def draw(self, context):
         layout = self.layout
@@ -759,7 +759,7 @@ class NKPATH_PT_main(bpy.types.Panel):
 class _PathSub:
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Motion Path"
+    bl_category = "Nakan Motion Path"
     bl_parent_id = "NKPATH_PT_main"
 
     @classmethod

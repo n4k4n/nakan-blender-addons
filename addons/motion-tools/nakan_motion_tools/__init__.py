@@ -134,7 +134,7 @@ class _Base:
 
 
 class _MotionPanel(_Base):
-    bl_label = "Motion"
+    bl_label = "Nakan Motion"
     bl_order = 0
 
     def draw_header_preset(self, context):
@@ -195,7 +195,7 @@ class _MotionPanel(_Base):
 
 
 class _KeysPanel(_Base):
-    bl_label = "Keys"
+    bl_label = "Nakan Keys"
     bl_order = 1
     bl_options = {"DEFAULT_CLOSED"}
 
@@ -228,7 +228,7 @@ class _KeysPanel(_Base):
 
 
 class _EasePanel(_Base):
-    bl_label = "Ease Copy"
+    bl_label = "Nakan Ease Copy"
     bl_order = 2
     bl_options = {"DEFAULT_CLOSED"}
 
@@ -246,7 +246,7 @@ class _EasePanel(_Base):
 
 
 class _TimePanel(_Base):
-    bl_label = "Time Offset"
+    bl_label = "Nakan Time Offset"
     bl_order = 3
     bl_options = {"DEFAULT_CLOSED"}
 
@@ -284,7 +284,7 @@ class NMT_PT_rows_dope(bpy.types.Panel):
     bl_space_type = "DOPESHEET_EDITOR"
     bl_region_type = "UI"
     bl_category = CATEGORY
-    bl_label = "Rows"
+    bl_label = "Nakan Rows"
     bl_idname = "NMT_PT_rows_dope"
     bl_order = 4
     bl_options = {"DEFAULT_CLOSED"}

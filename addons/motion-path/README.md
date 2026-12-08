@@ -26,7 +26,7 @@ Paths made with versions before 2.0 (radius easing and Ctrl+T) are turned into P
 ## How to use
 
 1. Animate the object (or pose bone) roughly with a few location keys: where it should be, more or less, on each frame.
-2. Select it (for a bone, select it in Pose Mode) and open the **Motion Path** tab in the sidebar (N). Everything (Shape, Timing, Rotate Along Path, Bake, Options) is right there with the object or bone selected; you only go into the curve to edit its points.
+2. Select it (for a bone, select it in Pose Mode) and open the **Nakan Motion Path** tab in the sidebar (N). Everything (Shape, Timing, Rotate Along Path, Bake, Options) is right there with the object or bone selected; you only go into the curve to edit its points.
 3. If it has a parent, pick **Local** (the curve travels with the parent) or **World** (the curve stays put). Click **Location Keys → Motion Path**: its location keys become a Bezier curve that drives its location, plus a Path Progress timing (your keys are backed up). In the operator panel at the bottom left you can change the frame range and whether points come from your keys or are placed automatically.
 4. The curve and its timing come out smooth. Very rough poses? In **Shape**, press **Smooth Points** to also even out the points (Strength in the operator panel at the bottom left). In Edit Mode, only the selected points are smoothed.
 5. With the object or bone selected, press **Alt+Tab**: you're in the path's Edit Mode. Move points and handles: the animation updates, and the object still passes each point on its frame. **Alt+Tab** again takes you back to the object or bone.
@@ -40,7 +40,7 @@ Paths made with versions before 2.0 (radius easing and Ctrl+T) are turned into P
 ### Starting from a curve you drew
 
 1. Select the object to animate (for a bone: the armature, with that bone active), then Shift-click your curve so it is the active one.
-2. In the **Motion Path** tab, press **Make Motion Path**. The object goes from 0 to 100 % over the scene range. If it has a parent, the curve is hung from it as well (Local), keeping its current shape.
+2. In the **Nakan Motion Path** tab, press **Make Motion Path**. The object goes from 0 to 100 % over the scene range. If it has a parent, the curve is hung from it as well (Local), keeping its current shape.
 3. Or convert the curve alone, then pick a **Target** in the panel and press **Link to Target**.
 
 The curve drives location; with **Follow Curve** it also turns the target, under your own rotation.

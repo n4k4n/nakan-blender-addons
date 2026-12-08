@@ -53,13 +53,13 @@ Coming from After Effects, easing in Blender always felt indirect: I had to push
 
 ### Clean Rows and Object Gaps
 
-1. Both are on by default. Open the Dope Sheet sidebar (**N**), tab **Nakan Motion**, panel **Rows** to turn them on and off (also in the add-on preferences).
+1. Both are on by default. Open the Dope Sheet sidebar (**N**), tab **Nakan Motion**, panel **Nakan Rows** to turn them on and off (also in the add-on preferences).
 2. Open an object in the Dope Sheet: the object row stops showing keys, and its action row shows them. Open the action, and the keys move down to the groups; open a group, and they move to the channels.
 3. A click on an open row acts like a click on empty space (it deselects), and a drag there starts a box selection.
 4. **Keep Summary** (the icon next to Clean Rows) keeps the keys on the Summary row, to move everything at once. Turn it off to clean the Summary too.
 5. **Darkness** sets how dark the divider between objects is.
 
-Blender doesn't let add-ons change how the Dope Sheet draws its rows, so Motion Tools paints over the open rows and adds the dividers on top. To know where each row is, it rebuilds Blender's list of rows and checks it against the real height of the list on every redraw. If they don't match (a kind of data it doesn't know yet, like Grease Pencil layers, or a name filter typed in the search field), it simply draws nothing, and the **Rows** panel says why. It works in the Dope Sheet and Action Editor modes.
+Blender doesn't let add-ons change how the Dope Sheet draws its rows, so Motion Tools paints over the open rows and adds the dividers on top. To know where each row is, it rebuilds Blender's list of rows and checks it against the real height of the list on every redraw. If they don't match (a kind of data it doesn't know yet, like Grease Pencil layers, or a name filter typed in the search field), it simply draws nothing, and the **Nakan Rows** panel says why. It works in the Dope Sheet and Action Editor modes.
 
 The graph is drawn at the top of the first panel of the tab: if you drag another panel above it, the drawing goes out of place. The order of selection used by Cascade is only known for objects and bones selected after the add-on is enabled.
 
