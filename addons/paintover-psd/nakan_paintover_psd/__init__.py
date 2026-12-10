@@ -111,8 +111,9 @@ class NKPAINT_Settings(PropertyGroup):
     use_extended: BoolProperty(
         name="Extended Canvas", default=False,
         description="One PSD that covers what the camera sees on all the listed frames, at their "
-                    "real place. Works when the camera only rotates (perspective) or only "
-                    "slides (orthographic)")
+                    "real place. Exact when the camera only rotates (perspective) or only "
+                    "slides (orthographic). A perspective camera that moves is rendered from "
+                    "the middle of its move")
     frames: CollectionProperty(type=NKPAINT_Frame)
 
 
@@ -376,7 +377,7 @@ def merge_instances(groups, inst):
              if t.startswith("Object Masks") else m) for t, m in groups]
 
 
-def write(settings, path, parts, guides=()):
+def write(settings, path, parts, guides=(), note=""):
     w, h, render, extras, shadows, shadows_visible, groups = parts
     n = build.write_psd(path, w, h, render, extras, shadows, shadows_visible, groups,
                         masks_visible=settings.masks_visible, colored=settings.colored,
@@ -384,6 +385,8 @@ def write(settings, path, parts, guides=()):
     bits = []
     if guides:
         bits.append("%d x %d px, %d frames" % (w, h, len(guides)))
+        if note:
+            bits.append(note)
     if shadows is not None:
         bits.append("shadows")
     bits.append("%d masks" % n)
@@ -506,7 +509,10 @@ class NKPAINT_OT_render(Operator):
                 if named:
                     parts[-1].append(("Normal Masks", named))
             guides = extended.outline_masks(plan) if plan else ()
-            summary = write(st, path, parts, guides)
+            note = ""
+            if plan and plan["mode"] == "MOVING":
+                note = "seen from the middle of the move, frames lined up at %.3g m" % plan["depth"]
+            summary = write(st, path, parts, guides, note)
         except (RuntimeError, exr.EXRError, OSError) as e:
             self.report({"ERROR"}, "Paintover PSD: %s" % e)
             return {"CANCELLED"}
@@ -663,8 +669,9 @@ class NKPAINT_PT_extended(Panel):
         col.operator("nk_paintover.frame_add", text="Add Frame", icon="ADD")
         info = layout.column(align=True)
         info.scale_y = 0.8
-        info.label(text="Camera only rotating, or orthographic", icon="INFO")
-        info.label(text="only sliding. Scene as on the current frame")
+        info.label(text="Exact when the camera only rotates", icon="INFO")
+        info.label(text="A moving camera is seen from the middle")
+        info.label(text="Objects as on the current frame")
 
 
 class NKPAINT_PT_output(Panel):

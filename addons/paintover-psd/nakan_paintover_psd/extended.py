@@ -6,7 +6,7 @@ listed frame, and a temporary camera is made that sees all of it at once. Then
 the usual Paintover PSD runs once with that camera, so masks, normals and
 shadows come out whole, without seams.
 
-Two kinds of camera move join exactly:
+Three kinds of camera move:
 - NODAL: a perspective camera that only rotates (pan, tilt, roll, also zoom).
   There is no parallax, so a wider camera at the same point sees exactly what
   every frame saw. The frames show up as quadrilaterals (keystoned), not
@@ -14,8 +14,14 @@ Two kinds of camera move join exactly:
 - ORTHO: an orthographic camera that only slides (and keeps its rotation). The
   frames are rectangles at their real distance from each other.
 
-A perspective camera that moves its position, or an orthographic one that
-rotates, has parallax: no single flat image is right, so it is refused.
+- MOVING: a perspective camera that also changes position. That has parallax,
+  so no flat image is exact: the canvas is rendered from the middle of the
+  move (mean position and direction), wide enough to see what every frame saw.
+  The frame outlines are placed at a reference depth (where the frames' center
+  rays hit the scene), so things at that depth line up with each frame, and
+  nearer or farther things are seen a bit as from the middle of the move.
+
+An orthographic camera that rotates is refused.
 """
 
 import math
@@ -85,12 +91,7 @@ def classify(samples):
     turn = max(q0.rotation_difference(_rot(s[2])).angle for s in samples)
     turn = min(turn, 2 * math.pi - turn)
     if kind == "PERSP":
-        if drift <= POS_TOL:
-            return "NODAL"
-        raise ExtendedError(
-            "The camera moves %.3g m between the frames. With a perspective camera only "
-            "rotation can be joined (pan, tilt, like a tripod): a moving camera has parallax"
-            % drift)
+        return "NODAL" if drift <= POS_TOL else "MOVING"
     if turn <= ROT_TOL:
         return "ORTHO"
     raise ExtendedError("The orthographic camera rotates between the frames: only slides can "
@@ -120,6 +121,32 @@ def _mean_rotation(samples):
     return rot
 
 
+def reference_depth(context, samples):
+    """How far ahead the frames look: where their center rays hit the scene
+    (median), else the focus distance, else 10 m."""
+    scene = context.scene
+    dg = context.evaluated_depsgraph_get()
+    hits = []
+    for s in samples:
+        m3 = s[2].to_3x3().normalized()
+        cx = sum(c.x for c in s[4]) / 4
+        cy = sum(c.y for c in s[4]) / 4
+        cz = s[4][0].z
+        d = (m3 @ Vector((cx, cy, cz))).normalized()
+        fwd = -m3.col[2]
+        ok, loc, *_ = scene.ray_cast(dg, s[2].translation, d)
+        if ok:
+            hits.append((loc - s[2].translation).dot(fwd))
+    hits = [h for h in hits if h > 1e-4]
+    if hits:
+        hits.sort()
+        return hits[len(hits) // 2]
+    cam = scene.camera
+    if cam is not None and cam.type == "CAMERA" and cam.data.dof.focus_distance > 0:
+        return cam.data.dof.focus_distance
+    return 10.0
+
+
 def plan(context, samples, mode):
     """The temporary camera and where each frame lands on the canvas.
     Returns dict(rot, loc, kind, lens|ortho_scale, shift, width, height, outlines)."""
@@ -127,16 +154,26 @@ def plan(context, samples, mode):
     w0, h0 = _render_size(scene)
     pts = []        # per frame: [(x, y)] on the canvas plane
     density = 0.0   # pixels per plane unit, the sharpest frame wins
-    if mode == "NODAL":
+    depth = None
+    if mode in ("NODAL", "MOVING"):
         rot = _mean_rotation(samples)
         rinv = rot.transposed()
         loc = sum((s[2].translation for s in samples), Vector()) / len(samples)
         lim = math.cos(MAX_HALF_ANGLE)
+        if mode == "MOVING":
+            depth = reference_depth(context, samples)
         for s in samples:
             m3 = s[2].to_3x3().normalized()
             quad = []
             for c in s[4]:
-                d = rinv @ (m3 @ Vector(c))
+                if mode == "MOVING":
+                    # the corner's point at the reference depth, seen from the middle
+                    world = s[2].translation + m3 @ (Vector(c) * (depth / -c.z))
+                    d = rinv @ (world - loc)
+                    if d.length < 1e-9:
+                        raise ExtendedError("The camera passes through the reference depth")
+                else:
+                    d = rinv @ (m3 @ Vector(c))
                 d.normalize()
                 if -d.z < lim:
                     raise ExtendedError(
@@ -145,8 +182,13 @@ def plan(context, samples, mode):
                         % round(2 * math.degrees(MAX_HALF_ANGLE)))
                 quad.append((d.x / -d.z, d.y / -d.z))
             pts.append(quad)
-            cw = max(c.x for c in s[4]) - min(c.x for c in s[4])
-            cw /= -s[4][0].z  # view_frame of a perspective camera is at some depth
+            if mode == "MOVING":
+                # the frame's width on the canvas plane (mean of top and bottom edges)
+                (ax, ay), (bx, by), (cx_, cy_), (dx, dy) = quad
+                cw = (math.hypot(ax - dx, ay - dy) + math.hypot(bx - cx_, by - cy_)) / 2
+            else:
+                cw = max(c.x for c in s[4]) - min(c.x for c in s[4])
+                cw /= -s[4][0].z  # view_frame of a perspective camera is at some depth
             density = max(density, w0 / cw)
     else:
         rot = samples[0][2].to_3x3().normalized()
@@ -179,9 +221,9 @@ def plan(context, samples, mode):
     for s, quad in zip(samples, pts):
         outlines.append((s[0], [((x - x0) * density, (y1 - y) * density) for x, y in quad]))
     out = dict(mode=mode, rot=rot, width=width, height=height, outlines=outlines,
-               frames=[s[0] for s in samples])
+               frames=[s[0] for s in samples], depth=depth)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    if mode == "NODAL":
+    if mode in ("NODAL", "MOVING"):
         out["loc"] = loc
         out["lens"] = 36.0 / (x1 - x0)
         out["shift"] = (cx / (x1 - x0), cy / (x1 - x0))
@@ -217,10 +259,10 @@ class Camera:
         data.name = "NK Extended Canvas"
         if data.animation_data:
             data.animation_data_clear()
-        data.type = "PERSP" if p["mode"] == "NODAL" else "ORTHO"
+        data.type = "ORTHO" if p["mode"] == "ORTHO" else "PERSP"
         data.sensor_fit = "HORIZONTAL"
         data.sensor_width = 36.0
-        if p["mode"] == "NODAL":
+        if p["mode"] != "ORTHO":
             data.lens_unit = "MILLIMETERS"
             data.lens = p["lens"]
         else:

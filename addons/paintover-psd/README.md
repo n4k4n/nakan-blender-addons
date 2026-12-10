@@ -18,8 +18,8 @@ Painting over a 3D layout is a great way to make illustrations and static backgr
   - **Shadow Catcher** (Cycles): shadows on the floor or walls you mark, with the catcher invisible in the render. One render. Perfect for objects on a transparent background.
   - **All Surfaces**: shadows on every surface. Renders twice, with and without shadows, and also gives you the render without shadows as a layer.
 - **Extended Canvas**: one wide PSD that covers what the camera sees across several frames of a pan, with every frame outlined in a **Camera Frames** group. Rendered in one pass, so the masks and shadows come out whole, without seams.
-  - Works when a perspective camera only **rotates** (pan, tilt, roll, zoom, like a tripod) or an orthographic camera only **slides**.
-  - A perspective camera that moves, or one orbiting an object, has parallax: no flat image can hold it, so the add-on tells you instead of making a broken PSD.
+  - Exact when a perspective camera only **rotates** (pan, tilt, roll, zoom, like a tripod) or an orthographic camera only **slides**.
+  - A perspective camera that **moves** has parallax, so no flat image is exact: the canvas is seen from the middle of the move, and the frames are lined up at the depth they look at. Things nearer or farther than that shift a little against the outlines.
 - Fast with big scenes: hundreds of instances and a thousand masks in a few seconds.
 - Your materials, meshes, passes and render settings are put back exactly as they were after rendering.
 
