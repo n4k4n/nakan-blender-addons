@@ -90,14 +90,21 @@ def collect_masks(exr, kinds, skip_patterns, progress=None):
 
 
 def write_psd(path, width, height, render_rgba=None, extra_images=(), shadows=None,
-              shadows_visible=True, mask_groups=(), masks_visible=False, colored=True):
+              shadows_visible=True, mask_groups=(), masks_visible=False, colored=True,
+              guides=()):
     """
     render_rgba   (H, W, 4) uint8, bottom layer "Render"
     extra_images  [(name, rgba uint8, visible)] above the render (bottom to top)
     shadows       (H, W) uint8 opacity of a black "Shadows" layer
     mask_groups   [(title, [(name, float coverage)])], one PSD group each
+    guides        [(name, alpha uint8 crop, (y0, x0))], outlines in a "Camera Frames"
+                  group on top (Extended Canvas)
     """
     doc = psd.PSD(width, height)
+    if guides:
+        g = doc.add_group("Camera Frames", visible=True, open=False)
+        for (name, a, origin), col in zip(guides, mask_colors(len(guides))):
+            g.add_fill(name, col, a, origin=origin)
     n_masks = sum(len(m) for _t, m in mask_groups)
     colors = iter(mask_colors(n_masks))
     for title, masks in mask_groups:

@@ -17,6 +17,9 @@ Painting over a 3D layout is a great way to make illustrations and static backgr
 - **Shadows as a layer**: black with transparency, so you can recolor, soften or repaint them.
   - **Shadow Catcher** (Cycles): shadows on the floor or walls you mark, with the catcher invisible in the render. One render. Perfect for objects on a transparent background.
   - **All Surfaces**: shadows on every surface. Renders twice, with and without shadows, and also gives you the render without shadows as a layer.
+- **Extended Canvas**: one wide PSD that covers what the camera sees across several frames of a pan, with every frame outlined in a **Camera Frames** group. Rendered in one pass, so the masks and shadows come out whole, without seams.
+  - Works when a perspective camera only **rotates** (pan, tilt, roll, zoom, like a tripod) or an orthographic camera only **slides**.
+  - A perspective camera that moves, or one orbiting an object, has parallax: no flat image can hold it, so the add-on tells you instead of making a broken PSD.
 - Fast with big scenes: hundreds of instances and a thousand masks in a few seconds.
 - Your materials, meshes, passes and render settings are put back exactly as they were after rendering.
 
@@ -31,8 +34,9 @@ Painting over a 3D layout is a great way to make illustrations and static backgr
    - To use a Shadow Catcher, select the floor (or a wall) and click **Selected as Shadow Catcher**. Turn on **Film > Transparent** in the render settings if you want only the objects and their shadows.
    - **All Surfaces** renders twice, so it takes twice as long.
 6. Pick the **Folder** (// is the folder of the .blend) and, if you want, a **Name**. Empty uses the .blend name and the frame number.
-7. Click **Render Paintover PSD** at the bottom of the panel (also in the **Render** menu). Blender renders the current frame and saves the PSD.
-8. Open the PSD in Photoshop, Affinity Photo or any app that reads layered PSDs:
+7. For a wide canvas, open **Extended Canvas**, check it, and click **Add Frame** for each frame you want (it starts at the current frame). The scene is rendered as it is on the current frame; the frames only decide where the camera looks. Frames of a rotating camera show up as tilted outlines (keystoned): that is how a turned view lands on a flat canvas.
+8. Click **Render Paintover PSD** at the bottom of the panel (also in the **Render** menu). Blender renders the current frame and saves the PSD.
+9. Open the PSD in Photoshop, Affinity Photo or any app that reads layered PSDs:
    - **Render** is the final image. **Flat Colors** (hidden) has the base colors without light.
    - **Shadows** is a black layer with transparency. It is hidden when the render already includes the shadows (All Surfaces), and visible when they come from a Shadow Catcher.
    - In **Object Masks**, **Material Masks** and **Normal Masks**, Ctrl/Cmd + click a layer thumbnail to select it, then paint on a new layer. A Normal Mask has the same name as the Object Mask under it (Box 3 Top is on Box 3).
@@ -42,5 +46,6 @@ Use **Skip** to leave masks out by name, separated by commas, like `Light, Camer
 Good to know:
 - With EEVEE as the render engine, a material in Blended mode gets no Object or Material Mask (EEVEE doesn't write Cryptomatte for it). Use Cycles, or switch the material to Dithered.
 - Geometry Nodes instances inside other instances are split only at the top level.
+- Extended Canvas: a flat canvas holds up to about 150 degrees of rotation. Lens distortion done in the compositor is not part of the render, so paint on the undistorted canvas and distort afterwards.
 
 Requires Blender 4.2 or newer. Install the `.zip` from Releases.

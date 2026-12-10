@@ -2,7 +2,7 @@
 bl_info = {
     "name": "Nakan Paintover PSD",
     "author": "Nakan",
-    "version": (1, 1, 3),
+    "version": (1, 2, 0),
     "blender": (4, 2, 0),
     "location": "Properties > Output > Paintover PSD  |  Render > Render Paintover PSD",
     "description": "Render straight to a layered PSD with the render, flat colors, shadows and "
@@ -18,10 +18,11 @@ import time
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, IntProperty,
+                       PointerProperty, StringProperty)
 from bpy.types import Operator, Panel, PropertyGroup
 
-from . import build, exr, normals
+from . import build, exr, extended, normals
 
 # ---------------------------------------------------------------------------
 # Settings
@@ -54,6 +55,10 @@ NORMAL_GROUP_ITEMS = [
      "Faces pointing the same way share a mask, even on different objects (all the tops, all "
      "the left sides...)"),
 ]
+
+
+class NKPAINT_Frame(PropertyGroup):
+    frame: IntProperty(name="Frame", description="A frame whose camera view goes into the canvas")
 
 
 class NKPAINT_Settings(PropertyGroup):
@@ -102,6 +107,13 @@ class NKPAINT_Settings(PropertyGroup):
                               description="File name without extension. Empty uses the .blend name "
                                           "and the frame number")
     open_folder: BoolProperty(name="Open Folder When Done", default=True)
+
+    use_extended: BoolProperty(
+        name="Extended Canvas", default=False,
+        description="One PSD that covers what the camera sees on all the listed frames, at their "
+                    "real place. Works when the camera only rotates (perspective) or only "
+                    "slides (orthographic)")
+    frames: CollectionProperty(type=NKPAINT_Frame)
 
 
 # ---------------------------------------------------------------------------
@@ -364,11 +376,14 @@ def merge_instances(groups, inst):
              if t.startswith("Object Masks") else m) for t, m in groups]
 
 
-def write(settings, path, parts):
+def write(settings, path, parts, guides=()):
     w, h, render, extras, shadows, shadows_visible, groups = parts
     n = build.write_psd(path, w, h, render, extras, shadows, shadows_visible, groups,
-                        masks_visible=settings.masks_visible, colored=settings.colored)
+                        masks_visible=settings.masks_visible, colored=settings.colored,
+                        guides=guides)
     bits = []
+    if guides:
+        bits.append("%d x %d px, %d frames" % (w, h, len(guides)))
     if shadows is not None:
         bits.append("shadows")
     bits.append("%d masks" % n)
@@ -380,6 +395,23 @@ def open_folder(path):
         bpy.ops.wm.path_open(filepath=os.path.dirname(path))
     except RuntimeError:
         pass
+
+
+class _MaybeCamera:
+    """The Extended Canvas camera when there is a plan, otherwise nothing."""
+
+    def __init__(self, context, plan):
+        self.cm = extended.Camera(context, plan) if plan else None
+
+    def __enter__(self):
+        if self.cm:
+            self.cm.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        if self.cm:
+            self.cm.__exit__(*exc)
+        return False
 
 
 class _Progress:
@@ -425,10 +457,24 @@ class NKPAINT_OT_render(Operator):
             return {"CANCELLED"}
         mode = resolve_shadow_mode(scene, st.shadows, st.use_shadows)
         normals.preview_stop(context)
+        plan = None
+        if st.use_extended:
+            frames = extended.parse_frames(st.frames)
+            if len(frames) < 2:
+                self.report({"ERROR"}, "Extended Canvas: list at least two frames")
+                return {"CANCELLED"}
+            try:
+                samples = extended.sample(context, frames)
+                plan = extended.plan(context, samples, extended.classify(samples))
+            except extended.ExtendedError as e:
+                self.report({"ERROR"}, "Extended Canvas: %s" % e)
+                return {"CANCELLED"}
+            if not st.file_name.strip():
+                path = path[:-4] + "_extended.psd"
         tmp = tempfile.mkdtemp(prefix="nk_paintover_")
         t0 = time.time()
         try:
-            with _Progress(context) as prog, PassesOn(
+            with _Progress(context) as prog, _MaybeCamera(context, plan), PassesOn(
                     vl, st.use_flat, st.use_object_masks, st.use_material_masks,
                     mode == "CATCHER"):
                 noshadow_exr = noshadow_png = None
@@ -459,7 +505,8 @@ class NKPAINT_OT_render(Operator):
                          if not build._skip(n, skip)]
                 if named:
                     parts[-1].append(("Normal Masks", named))
-            summary = write(st, path, parts)
+            guides = extended.outline_masks(plan) if plan else ()
+            summary = write(st, path, parts, guides)
         except (RuntimeError, exr.EXRError, OSError) as e:
             self.report({"ERROR"}, "Paintover PSD: %s" % e)
             return {"CANCELLED"}
@@ -469,6 +516,33 @@ class NKPAINT_OT_render(Operator):
                                                          time.time() - t0))
         if st.open_folder:
             open_folder(path)
+        return {"FINISHED"}
+
+
+class NKPAINT_OT_frame_add(Operator):
+    bl_idname = "nk_paintover.frame_add"
+    bl_label = "Add Frame"
+    bl_description = "Add a frame to the Extended Canvas (starts at the current frame)"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    def execute(self, context):
+        st = context.scene.nk_paintover
+        st.frames.add().frame = context.scene.frame_current
+        return {"FINISHED"}
+
+
+class NKPAINT_OT_frame_remove(Operator):
+    bl_idname = "nk_paintover.frame_remove"
+    bl_label = "Remove Frame"
+    bl_description = "Remove this frame from the Extended Canvas"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    index: IntProperty()
+
+    def execute(self, context):
+        st = context.scene.nk_paintover
+        if 0 <= self.index < len(st.frames):
+            st.frames.remove(self.index)
         return {"FINISHED"}
 
 
@@ -564,6 +638,48 @@ class NKPAINT_PT_panel(Panel):
         col.prop(st, "masks_visible")
         col.prop(st, "skip_names")
 
+
+
+class NKPAINT_PT_extended(Panel):
+    bl_label = "Extended Canvas"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "output"
+    bl_parent_id = "NKPAINT_PT_panel"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.nk_paintover, "use_extended", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.nk_paintover
+        layout.active = st.use_extended
+        col = layout.column(align=True)
+        for i, it in enumerate(st.frames):
+            row = col.row(align=True)
+            row.prop(it, "frame")
+            row.operator("nk_paintover.frame_remove", text="", icon="REMOVE").index = i
+        col.operator("nk_paintover.frame_add", text="Add Frame", icon="ADD")
+        info = layout.column(align=True)
+        info.scale_y = 0.8
+        info.label(text="Camera only rotating, or orthographic", icon="INFO")
+        info.label(text="only sliding. Scene as on the current frame")
+
+
+class NKPAINT_PT_output(Panel):
+    bl_label = "Paintover PSD Output"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "output"
+    bl_parent_id = "NKPAINT_PT_panel"
+    bl_options = {"HIDE_HEADER"}
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.nk_paintover
+        layout.use_property_split = True
+        layout.use_property_decorate = False
         col = layout.column()
         col.prop(st, "directory")
         col.prop(st, "file_name")
@@ -579,7 +695,9 @@ def menu_render(self, context):
     self.layout.operator("nk_paintover.render", icon="RENDER_STILL")
 
 
-classes = (NKPAINT_Settings, NKPAINT_OT_render, NKPAINT_OT_preview_normals, NKPAINT_OT_make_catcher, NKPAINT_PT_panel)
+classes = (NKPAINT_Frame, NKPAINT_Settings, NKPAINT_OT_render, NKPAINT_OT_frame_add,
+           NKPAINT_OT_frame_remove, NKPAINT_OT_preview_normals, NKPAINT_OT_make_catcher,
+           NKPAINT_PT_panel, NKPAINT_PT_extended, NKPAINT_PT_output)
 
 
 @bpy.app.handlers.persistent
